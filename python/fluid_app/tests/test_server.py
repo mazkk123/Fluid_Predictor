@@ -97,6 +97,9 @@ async def test_project_saves_opens_and_carries_on(client):
         data = await (await client.get("/api/download/" + done["download"])).read()
         form = FormData()
         form.add_field("files", data, filename="a.aim")
+        await post(client, "save", dict(scene=s, look=dict(material="Metal"), name="s", frames=False))
+        small = await finished(ws)
+        assert small["name"] == "s.aim" and small["size"] < 5000 < len(data)
         assert (await client.post("/api/import", data=form)).status == 200
         opened = await finished(ws)
         assert opened["ok"] and opened["project"]["look"] == dict(material="Metal")

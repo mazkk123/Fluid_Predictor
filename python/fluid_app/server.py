@@ -216,7 +216,7 @@ def make_app(key=None):
     async def save(request):
         d = await _json(request)
         look = d.get("look") if isinstance(d.get("look"), dict) else {}
-        app["work"].save(d.get("scene"), look, str(d.get("name") or ""))
+        app["work"].save(d.get("scene"), look, str(d.get("name") or ""), d.get("frames") is not False)
         return web.json_response({})
 
     @routes.get("/api/download/{id}")

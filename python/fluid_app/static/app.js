@@ -51,8 +51,9 @@ function receive(m) {
     if (run && run.id !== old?.id) {
       frames.clear(); stats = []; frame = 0; following = true; download = null; exporting.last = null; exporting.source = 'simulation'; training.curve = []; casting.curve = []; stop();
       if (!old && !store.get('scene')) { scene = clone(run.scene); $('name').value = scene.name; }
-      setMode('results'); view.fit(run.scene.tank);
+      setMode('results'); view.fit(run.scene.tank); applyCamera(savedCamera, run.scene.tank);
     }
+    savedCamera = null;
     if (!run?.forecast) { exporting.source = 'simulation'; if (mode === 'ai') { stop(); setMode('results'); } }
     if (run?.frames && stats.length < run.frames) loadStats();
     if (run?.status === 'error') { following = false; notice(run.message, true); } else if (old?.status === 'error') notice('');
@@ -70,7 +71,7 @@ function receive(m) {
     job = { kind: m.kind, progress: m.progress, message: m.message }; if (m.point) (m.kind === 'forecast' ? casting : training).curve.push(m.point); updateJob();
   } else if (m.type === 'job_done') {
     job = null;
-    if (m.project) { if (opening) applyProject(m.project); opening = false; toast(m.message); }
+    if (m.project) { if (opening) { applyProject(m.project); savedCamera = m.project.look?.camera; } opening = false; toast(m.message); }
     else if (m.download) { download = { id: m.download, name: m.name, size: m.size }; toast(`${m.name} is ready`); if (exporting.asked && tab !== 'data') openTab('data'); exporting.asked = false; }
     else if (m.report) { report = m.report; toast('Training finished'); }
     else if (m.forecast) { if (run?.id === m.run) { run.forecast = m.forecast; toast('Forecast ready'); if (casting.asked) watchForecast(); } casting.asked = false; }
@@ -410,8 +411,10 @@ const pages = {
     const ai = exporting.source === 'ai' && run?.forecast, n = (ai || run)?.frames || 0, last = Math.min(exporting.last ?? n - 1, n - 1), f = meta.formats[exporting.format], count = Math.max(0, Math.floor((last - exporting.first) / exporting.every) + 1);
     const card = download && h('a', { class: 'download', href: `/api/download/${download.id}`, download: download.name }, h('span', {}, h('b', {}, download.name), h('br'), `${bytes(download.size)} · Download`), icon('save')), saved = download?.name.endsWith('.aim');
     return [
-      block('Project', h('p', { class: 'note' }, 'An .aim file keeps everything together: scene, all frames, AI forecast, view and lighting. Open it later to carry on.'),
-        h('div', { class: 'actions' }, h('button', { class: 'plain', disabled: !!job, onclick: openProject }, 'Open project'), h('button', { class: 'plain', disabled: !!job || busy(), onclick: saveProject }, 'Save project')), saved && card),
+      block('Project', h('p', { class: 'note' }, 'An .aim file keeps everything together: settings, all frames and the AI forecast. Open it later to carry on.'),
+        h('div', { class: 'actions' }, h('button', { class: 'plain', disabled: !!job, onclick: openProject }, 'Open project'), h('button', { class: 'plain', disabled: !!job || busy(), onclick: saveProject }, 'Save project')),
+        h('p', { class: 'note', style: 'margin-top:14px' }, 'Settings are the scene, physics, view, lighting, camera, AI and export options. Importing them from any .aim file keeps your current results.'),
+        h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: importSettings }, 'Import settings'), h('button', { class: 'plain', disabled: !!job, onclick: saveSettings }, 'Save settings')), saved && card),
       block('Export particles', run?.forecast && [segmented(h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'What to export' }), [['simulation', 'Simulation'], ['ai', 'AI forecast']], exporting.source, v => { exporting.source = v; exporting.last = null; render(); }), ai && h('p', { class: 'note' }, `Frames 0 to ${ai.start} come from the simulation and ${ai.start + 1} to ${ai.frames - 1} from the AI.`)], h('div', { class: 'formats', role: 'radiogroup', 'aria-label': 'Format' }, Object.entries(meta.formats).map(([k, v]) => h('label', {}, h('input', { type: 'radio', name: 'format', checked: k === exporting.format, onchange: () => { exporting.format = k; render(); } }), h('span', {}, v.label), h('code', {}, '.' + v.ext), h('small', {}, v.note)))),
         h('div', { class: 'row', style: 'margin-top:8px' }, h('span', {}, 'Frames'), h('div', { class: 'num' }, numberInput({ value: exporting.first, min: 0, max: Math.max(n - 1, 0), step: 1, label: 'First frame', set: v => { exporting.first = Math.round(v); render(); } }), h('span', {}, 'to'), numberInput({ value: Math.max(last, 0), min: 0, max: Math.max(n - 1, 0), step: 1, label: 'Last frame', set: v => { exporting.last = Math.round(v); render(); } }))),
         h('div', { class: 'row' }, h('span', {}, 'Every n-th frame'), h('div', { class: 'num' }, numberInput({ value: exporting.every, min: 1, max: 1000, step: 1, label: 'Every n-th frame', set: v => { exporting.every = Math.round(v); render(); } }))),
@@ -514,7 +517,7 @@ function popup(items) {
   m.onkeydown = e => { if (e.key === 'Escape') { close(); b.focus(); } const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); const l = [...m.querySelectorAll('button:not(:disabled)')]; l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); } };
 }
 const openMenu = () => popup([
-  ['file', 'New scene', () => replaceScene(clone(meta.default))], ['open', 'Open project or scene…', openAny, 'Ctrl+O'], ['save', 'Save project', saveProject, 'Ctrl+S', !!job || busy()], ['save', 'Save scene only', saveScene], null,
+  ['file', 'New scene', () => replaceScene(clone(meta.default))], ['open', 'Open project or scene…', openAny, 'Ctrl+O'], ['save', 'Save project', saveProject, 'Ctrl+S', !!job || busy()], ['load', 'Import settings…', importSettings], ['save', 'Save settings only', saveSettings, null, !!job], null,
   ['load', 'Import particles…', () => openTab('data')], ['data', 'Export particles…', () => openTab('data'), 'Ctrl+E'], null,
   ['copy', 'Duplicate selection', duplicate, 'Ctrl+D', !selected || selected.kind === 'tank'], ['bin', 'Delete selection', remove, 'Del', !selected || selected.kind === 'tank'], ['reset', 'Reset view settings', () => { store.set('look', {}); location.reload(); }], null,
   ['phone', 'Use on iPhone…', phoneDialog], ['info', 'Help and shortcuts', help]]);
@@ -524,8 +527,39 @@ function choose(accept, multiple, fn) { const f = $('file'); f.accept = coarse ?
 const openAny = () => choose('.aim,.json', false, list => list[0].name.toLowerCase().endsWith('.aim') ? loadProject(list) : loadScene(list));
 const openProject = () => choose('.aim', false, list => loadProject(list));
 const loadProject = list => { if (!list[0].name.toLowerCase().endsWith('.aim')) return toast('Choose an .aim project file', true); opening = true; return importFrames(list); };
-const saveProject = () => attempt(async () => { commit(); if (busy()) throw new Error('Stop the simulation or wait until it has finished before saving the project'); download = null; exporting.asked = true; await api('save', { scene, look, name: scene.name }); });
-function applyProject(p) { Object.assign(look, cleanLook(p.look)); store.set('look', look); replaceScene(p.scene); theme(); $('loop').setAttribute('aria-pressed', String(look.loop)); $('rate').value = String(look.rate); }
+const saveProject = () => attempt(async () => { commit(); if (busy()) throw new Error('Stop the simulation or wait until it has finished before saving the project'); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: scene.name }); });
+// everything besides the scene and the frames: view, lighting, camera, AI and export options
+const settings = () => {
+  const { yaw, pitch, distance, target } = view.camera, only = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k]]));
+  return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']) };
+};
+const saveSettings = () => attempt(async () => { commit(); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: `${scene.name.slice(0, 50)} settings`, frames: false }); });
+// settings are read from the start of the file in the browser, so that a large project need not be uploaded
+async function readSettings(file) {
+  const other = () => new Error('This is not a Fluid Predictor project'), head = new DataView(await file.slice(0, 30).arrayBuffer());
+  if (head.byteLength < 30 || head.getUint32(0, true) !== 0x04034b50) throw other();
+  const method = head.getUint16(8, true), size = head.getUint32(18, true), at = 30 + head.getUint16(26, true), skip = head.getUint16(28, true);
+  if (await file.slice(30, at).text() !== 'manifest.json' || size > 64e6 || ![0, 8].includes(method)) throw other();
+  const part = file.slice(at + skip, at + skip + size); let raw;
+  if (method && !window.DecompressionStream) throw new Error('This browser is too old to read settings from a project. On iPhone, iOS 16.4 or later is needed. Open project still works');
+  try { raw = JSON.parse(await (method ? new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))) : part).text()); } catch { throw new Error('The project is damaged and cannot be read'); }
+  if (raw?.kind !== 'fluid-predictor-project') throw other(); if (raw.version !== 1) throw new Error('This project was saved by a newer version of the app');
+  return { scene: await api('check', raw.scene), look: raw.look };
+}
+const importSettings = () => choose('.aim', false, ([f]) => attempt(async () => { applyProject(await readSettings(f)); toast(run?.frames ? 'Settings imported. Your current results are kept' : 'Settings imported'); }));
+function applyOptions(p) {
+  const put = (to, from, rules) => { for (const [k, fits] of Object.entries(rules)) if (from && fits(from[k])) to[k] = from[k]; }, whole = (a, b) => v => Number.isInteger(v) && v >= a && v <= b, one = list => v => list.includes(v), flag = v => typeof v === 'boolean';
+  put(casting, p?.forecast, { model: one(meta.models), epochs: whole(1, 300), beyond: flag, frames: whole(1, 500), guard: flag });
+  put(training, p?.test, { attribute: one(meta.predict), model: one(meta.models), epochs: whole(1, 300) });
+  put(exporting, p?.export, { format: v => Object.hasOwn(meta.formats, v), every: whole(1, 1000), prefix: v => typeof v === 'string' && v.length <= 40, detail: one(LOOK_CHOICES.detail) });
+}
+let savedCamera = null;
+function applyCamera(c, tank) {
+  const num = (v, a, b) => Number.isFinite(v) && v >= a && v <= b; if (!c || !num(c.yaw, -1e4, 1e4) || !num(c.pitch, -1.56, 1.56)) return;
+  view.fit(tank, [c.yaw, c.pitch]);
+  if (c.moved === true && num(c.distance, 0.05, 200) && Array.isArray(c.target) && c.target.length === 3 && c.target.every(v => num(v, -100, 100))) { view.camera.distance = c.distance; view.camera.target = [...c.target]; view.fitted = null; }
+}
+function applyProject(p) { Object.assign(look, cleanLook(p.look)); store.set('look', look); applyOptions(p.look); replaceScene(p.scene); applyCamera(p.look?.camera, scene.tank); theme(); $('loop').setAttribute('aria-pressed', String(look.loop)); $('rate').value = String(look.rate); }
 const openScene = () => choose('.json', false, list => loadScene(list));
 const loadScene = ([f]) => attempt(async () => { let raw; try { raw = JSON.parse(await f.text()); } catch { throw new Error('That file is not a scene'); } if (!raw || !raw.bodies) throw new Error(raw?.position ? 'That file holds particles. Use Import particles instead' : 'That file is not a scene'); replaceScene(await api('check', raw)); toast(`${scene.name} opened`); });
 function saveScene() { saveBlob(new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' }), (scene.name.replace(/[^\w -]+/g, '').trim() || 'scene') + '.json'); }

@@ -45,9 +45,13 @@ Materials (water, glossy, matte, metal), light direction, height and strength,
 ambient light, shadows and contact shading can be adjusted.
 
 ### Project files (.aim)
-"Save project" writes one `.aim` file with the scene, every frame, the AI
-forecast, and the view and lighting. Opening it brings all of that back, and the
-simulation can carry on from its last frame. A trained model and the one-frame
+"Save project" writes one `.aim` file with every frame, the AI forecast and all
+settings: scene, physics, view, lighting, camera, AI and export options. Opening
+it brings all of that back, and the simulation can carry on from its last frame.
+
+"Save settings" writes a small `.aim` file without frames. "Import settings"
+takes only the settings from any `.aim` file and keeps the current results.
+ A trained model and the one-frame
 test are not stored. The file is a zip of JSON and NumPy arrays, described in
 `python/fluid_app/project.py`. Other programs use the ending `.aim` for
 unrelated files, such as CT scans, which cannot be opened.

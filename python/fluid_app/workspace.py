@@ -315,10 +315,10 @@ class Workspace:
         self.downloads[job["id"]] = path, name
         return dict(download=job["id"], name=name, size=path.stat().st_size)
 
-    def save(self, raw, look, name):
-        """ write the whole session to an .aim project """
+    def save(self, raw, look, name, frames=True):
+        """ write the whole session to an .aim project, or without frames only its settings """
         scene = clean_scene(raw)
-        run = self.run
+        run = self.run if frames else None
         if run and run.status in ("running", "starting"):
             raise Busy("Stop the simulation or wait until it has finished before saving the project")
         name = ("".join(ch for ch in name if ch.isalnum() or ch in "-_ ").strip()[:60] or "project") + ".aim"
@@ -331,7 +331,7 @@ class Workspace:
         def work(job):
             path = self.folder / job["id"]
             try:
-                if not project.save(path, scene, look=look, progress=lambda f: self._progress(job, f, "Saving project"),
+                if not project.save(path, scene, look=look, progress=lambda f: self._progress(job, f, "Saving project" if frames else "Saving settings"),
                                     cancelled=job["cancel"].is_set, **content):
                     raise _Cancelled
             except BaseException:
