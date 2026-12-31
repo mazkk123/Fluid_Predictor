@@ -56,6 +56,14 @@ test are not stored. The file is a zip of JSON and NumPy arrays, described in
 `python/fluid_app/project.py`. Other programs use the ending `.aim` for
 unrelated files, such as CT scans, which cannot be opened.
 
+### Browser edition
+`python/fluid_app/static/web.html` is a smaller edition that needs no Python: a
+solver in JavaScript (`sim.js`) runs on the phone or computer that opens it. It
+has the viewer, lighting, the single-fluid scenes and `.aim` settings, but no AI
+forecast, recording or export. To host it, put `web.html` (as `index.html`),
+`app.css`, `web.js`, `view.js`, `ui.js`, `aim.js`, `sim.js` and `scenes.json` in
+one folder of any static web host.
+
 ### AI forecast
 A model learns from the frames of a run how each particle reacts to its
 neighbours and the walls. It then moves the fluid by itself, feeding its own

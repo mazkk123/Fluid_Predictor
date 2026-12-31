@@ -1,3 +1,4 @@
+import { readProject } from './aim.js';
 import { View, decodeFrame, decodeMesh, decodeField, effective, stopsOf } from './view.js';
 import { h, icon, compact, bytes, slider, select, toggle, vector, segmented, numberInput, lineChart } from './ui.js';
 
@@ -534,18 +535,7 @@ const settings = () => {
   return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']) };
 };
 const saveSettings = () => attempt(async () => { commit(); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: `${scene.name.slice(0, 50)} settings`, frames: false }); });
-// settings are read from the start of the file in the browser, so that a large project need not be uploaded
-async function readSettings(file) {
-  const other = () => new Error('This is not a Fluid Predictor project'), head = new DataView(await file.slice(0, 30).arrayBuffer());
-  if (head.byteLength < 30 || head.getUint32(0, true) !== 0x04034b50) throw other();
-  const method = head.getUint16(8, true), size = head.getUint32(18, true), at = 30 + head.getUint16(26, true), skip = head.getUint16(28, true);
-  if (await file.slice(30, at).text() !== 'manifest.json' || size > 64e6 || ![0, 8].includes(method)) throw other();
-  const part = file.slice(at + skip, at + skip + size); let raw;
-  if (method && !window.DecompressionStream) throw new Error('This browser is too old to read settings from a project. On iPhone, iOS 16.4 or later is needed. Open project still works');
-  try { raw = JSON.parse(await (method ? new Response(part.stream().pipeThrough(new DecompressionStream('deflate-raw'))) : part).text()); } catch { throw new Error('The project is damaged and cannot be read'); }
-  if (raw?.kind !== 'fluid-predictor-project') throw other(); if (raw.version !== 1) throw new Error('This project was saved by a newer version of the app');
-  return { scene: await api('check', raw.scene), look: raw.look };
-}
+const readSettings = async file => { const raw = await readProject(file); return { scene: await api('check', raw.scene), look: raw.look }; };
 const importSettings = () => choose('.aim', false, ([f]) => attempt(async () => { applyProject(await readSettings(f)); toast(run?.frames ? 'Settings imported. Your current results are kept' : 'Settings imported'); }));
 function applyOptions(p) {
   const put = (to, from, rules) => { for (const [k, fits] of Object.entries(rules)) if (from && fits(from[k])) to[k] = from[k]; }, whole = (a, b) => v => Number.isInteger(v) && v >= a && v <= b, one = list => v => list.includes(v), flag = v => typeof v === 'boolean';
