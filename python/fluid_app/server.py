@@ -18,7 +18,8 @@ from aiohttp import WSMsgType, web
 from . import __version__
 from .config import MAX_FRAMES, SceneError, clean_scene, metadata
 from .engine import SimulationError, pack_bounds
-from .exporters import FORMATS
+from .exporters import FORMATS, SHAPED
+from .meshing import METHODS
 from .predictor import ATTRIBUTES, MODELS
 from .workspace import Busy, Workspace, encode
 
@@ -134,7 +135,7 @@ def make_app(key=None):
 
     @routes.get("/api/meta")
     async def meta(request):
-        return web.json_response(dict(metadata(), version=__version__, formats=FORMATS, models=MODELS,
+        return web.json_response(dict(metadata(), version=__version__, formats=FORMATS, shaped=SHAPED, methods=METHODS, models=MODELS,
                                       predict=ATTRIBUTES, links=[
                                           f"http://{a}:{request.url.port}/?key={key}" for a in lan_addresses()] if key else []))
 
@@ -197,7 +198,8 @@ def make_app(key=None):
     async def mesh(request):
         detail = {"low": 0.6, "high": 1.4}.get(request.query.get("detail"), 1.0)
         body = await blocking(app["work"].mesh, request.match_info["run"], _int(request.match_info["index"], 0, 0, 10 ** 6), detail,
-                              request.query.get("source", "simulation"))
+                              request.query.get("source", "simulation"), request.query.get("method", "cubes"),
+                              _int(request.query.get("smooth"), 1, 0, 6))
         return web.Response(body=body, content_type="application/octet-stream")
 
     @routes.post("/api/export")
@@ -206,7 +208,15 @@ def make_app(key=None):
         app["work"].export(str(d.get("run")), str(d.get("format")), _int(d.get("first"), 0, 0, 10 ** 6),
                            _int(d.get("last"), 10 ** 6, 0, 10 ** 6), _int(d.get("every"), 1, 1, 10 ** 4),
                            {"low": 0.6, "high": 1.4}.get(d.get("detail"), 1.0), str(d.get("prefix") or "particle"),
-                           str(d.get("source", "simulation")))
+                           str(d.get("source", "simulation")),
+                           str(d.get("method")), _int(d.get("smooth"), 1, 0, 6))
+        return web.json_response({})
+
+    @routes.post("/api/save")
+    async def save(request):
+        d = await _json(request)
+        look = d.get("look") if isinstance(d.get("look"), dict) else {}
+        app["work"].save(d.get("scene"), look, str(d.get("name") or ""), d.get("frames") is not False)
         return web.json_response({})
 
     @routes.get("/api/download/{id}")
@@ -248,7 +258,10 @@ def make_app(key=None):
                 files.append((part.filename, path))
             if not files:
                 raise ValueError("Choose at least one file")
-            job = app["work"].load(files)
+            projects = [f for f in files if f[0].lower().endswith(".aim")]
+            if projects and len(files) > 1:
+                raise ValueError("Open one project at a time")
+            job = app["work"].open(projects[0][1]) if projects else app["work"].load(files)
         except BaseException:
             shutil.rmtree(folder, ignore_errors=True)
             raise

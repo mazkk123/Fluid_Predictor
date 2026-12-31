@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fluid Predictor</title>
+<meta name="claude:search" content="A live 3D water simulator that runs in the browser on a phone or computer. Pick a scene such as a dam break or droplet splash, drag to orbit or push the water, and change gravity, thickness, material and lighting. Shows particles, a solid surface or clear ray-marched water. Also: fluid simulation, SPH, position based fluids.">
+<meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
+<link rel="stylesheet" href="app.css">
+<style>
+body { height: 100%; grid-template: "stage panel" 1fr "keys panel" auto / 1fr 340px; }
+#panel { border: 0; border-left: 1px solid var(--line); }
+#pages { padding-bottom: 24px; }
+#keys { grid-area: keys; display: flex; align-items: center; gap: 8px; padding: 8px 12px; background: var(--surface); border-top: 1px solid var(--line); }
+#keys .primary { display: flex; align-items: center; gap: 8px; justify-content: center; min-width: 104px; }
+#keys .plain { display: flex; align-items: center; gap: 6px; padding: 0 12px; }
+#keys .segmented { margin-left: auto; }
+#stage[data-drag="push"] #view { cursor: crosshair; }
+#style { pointer-events: auto; }
+#keys #more { display: none; }
+.presets { grid-template-columns: 1fr 1fr; }
+.preset[aria-pressed="true"] { border-color: var(--accent); background: var(--wash); }
+#toasts { left: 50%; top: 62px; }
+@media (max-width: 820px) {
+  body { grid-template: "stage" 1fr "keys" auto "panel" auto / 100%; }
+  #panel { position: static; transform: none; visibility: visible; box-shadow: none; border-radius: 0; height: auto; border: 0; border-top: 1px solid var(--line); z-index: 0; }
+  #pages { flex: none; height: 38dvh; padding-top: 0; } body.wide-view #panel { display: none; }
+  #keys #more { display: flex; } #keys { gap: 6px; padding: 8px 10px; } #keys .primary { min-width: 92px; padding: 0 12px; } #keys .label { display: none; } #keys .plain { width: 44px; padding: 0; justify-content: center; }
+}
+@media (max-width: 960px) and (max-height: 500px) {
+  body { grid-template: "stage panel" 1fr "keys panel" auto / 1fr 300px; } body.wide-view { grid-template-columns: 1fr 0; }
+  #keys #more { display: flex; } #pages { flex: 1; height: auto; padding-top: 4px; } #keys { padding: 4px 10px; } #panel { border-left: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<main id="stage">
+  <canvas id="view" tabindex="0" aria-label="3D water. Drag to orbit or push, pinch or scroll to zoom."></canvas>
+  <div class="overlay top-left">
+    <div id="style" class="segmented" role="radiogroup" aria-label="Show as"></div>
+    <dl id="hud"></dl>
+  </div>
+  <div id="notice" class="notice" role="status">Starting…</div>
+</main>
+<section id="keys" aria-label="Simulation">
+  <button id="play" class="primary"></button>
+  <button id="restart" class="plain" aria-label="Restart"></button>
+  <div id="drag" class="segmented" role="radiogroup" aria-label="Dragging"></div>
+  <button id="more" class="plain" aria-label="Settings"></button>
+</section>
+<aside id="panel" aria-label="Settings"><div id="pages"></div></aside>
+<div id="toasts" role="status" aria-live="polite"></div>
+<input id="file" type="file" accept=".aim" hidden>
+<script type="module" src="web.js"></script>
+</body>
+</html>

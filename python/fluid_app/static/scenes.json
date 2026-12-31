@@ -1,0 +1,799 @@
+[
+ {
+  "version": 2,
+  "name": "Dam break",
+  "solver": "DFSPH",
+  "particles": 20000,
+  "frames": 150,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": -9.81,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.02,
+   "surface_tension": 0.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Water",
+    "density": 1000,
+    "viscosity": 0.5,
+    "colour": "#338ced"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Box",
+    "position": [
+     -0.6,
+     0.5,
+     0
+    ],
+    "size": [
+     0.8,
+     1.0,
+     0.8
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Cuboid",
+   "position": [
+    0,
+    0.75,
+    0
+   ],
+   "size": [
+    2,
+    1.5,
+    0.8
+   ]
+  },
+  "colliders": []
+ },
+ {
+  "version": 2,
+  "name": "Obstacle course",
+  "solver": "DFSPH",
+  "particles": 20000,
+  "frames": 150,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": -9.81,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.02,
+   "surface_tension": 0.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Water",
+    "density": 1000,
+    "viscosity": 0.5,
+    "colour": "#338ced"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Box",
+    "position": [
+     -0.6,
+     0.5,
+     0
+    ],
+    "size": [
+     0.8,
+     1.0,
+     0.8
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Cuboid",
+   "position": [
+    0,
+    0.75,
+    0
+   ],
+   "size": [
+    2,
+    1.5,
+    0.8
+   ]
+  },
+  "colliders": [
+   {
+    "shape": "Cylinder",
+    "position": [
+     0.25,
+     0.4,
+     0.15
+    ],
+    "size": [
+     0.2,
+     0.8,
+     0.2
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "sway": [
+     0,
+     0,
+     0
+    ],
+    "frequency": 0.5
+   },
+   {
+    "shape": "Sphere",
+    "position": [
+     0.6,
+     0.15,
+     -0.2
+    ],
+    "size": [
+     0.3,
+     0.3,
+     0.3
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "sway": [
+     0,
+     0,
+     0
+    ],
+    "frequency": 0.5
+   }
+  ]
+ },
+ {
+  "version": 2,
+  "name": "Droplet splash",
+  "solver": "VCSPH",
+  "particles": 20000,
+  "frames": 150,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": -9.81,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.02,
+   "surface_tension": 0.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Water",
+    "density": 1000,
+    "viscosity": 0.5,
+    "colour": "#338ced"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Box",
+    "position": [
+     0,
+     0.15,
+     0
+    ],
+    "size": [
+     1.4,
+     0.3,
+     1.4
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   },
+   {
+    "shape": "Sphere",
+    "position": [
+     0,
+     0.95,
+     0
+    ],
+    "size": [
+     0.44,
+     0.44,
+     0.44
+    ],
+    "velocity": [
+     0,
+     -2,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Cuboid",
+   "position": [
+    0,
+    0.75,
+    0
+   ],
+   "size": [
+    1.4,
+    1.5,
+    1.4
+   ]
+  },
+  "colliders": []
+ },
+ {
+  "version": 2,
+  "name": "Double dam",
+  "solver": "PBF",
+  "particles": 20000,
+  "frames": 150,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": -9.81,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.02,
+   "surface_tension": 0.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Water",
+    "density": 1000,
+    "viscosity": 0.5,
+    "colour": "#338ced"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Box",
+    "position": [
+     -0.8,
+     0.4,
+     0
+    ],
+    "size": [
+     0.4,
+     0.8,
+     0.8
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   },
+   {
+    "shape": "Box",
+    "position": [
+     0.8,
+     0.4,
+     0
+    ],
+    "size": [
+     0.4,
+     0.8,
+     0.8
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Cuboid",
+   "position": [
+    0,
+    0.75,
+    0
+   ],
+   "size": [
+    2,
+    1.5,
+    0.8
+   ]
+  },
+  "colliders": []
+ },
+ {
+  "version": 2,
+  "name": "Wave maker",
+  "solver": "DFSPH",
+  "particles": 20000,
+  "frames": 300,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": -9.81,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.02,
+   "surface_tension": 0.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Water",
+    "density": 1000,
+    "viscosity": 0.5,
+    "colour": "#338ced"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Box",
+    "position": [
+     0.25,
+     0.2,
+     0
+    ],
+    "size": [
+     2.5,
+     0.4,
+     0.6
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Cuboid",
+   "position": [
+    0,
+    0.5,
+    0
+   ],
+   "size": [
+    3,
+    1,
+    0.6
+   ]
+  },
+  "colliders": [
+   {
+    "shape": "Box",
+    "position": [
+     -1.2,
+     0.5,
+     0
+    ],
+    "size": [
+     0.1,
+     1,
+     0.6
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "sway": [
+     0.15,
+     0,
+     0
+    ],
+    "frequency": 0.7
+   }
+  ]
+ },
+ {
+  "version": 2,
+  "name": "Honey",
+  "solver": "IISPH",
+  "particles": 12000,
+  "frames": 150,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": -9.81,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.02,
+   "surface_tension": 0.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Honey",
+    "density": 1400,
+    "viscosity": 60,
+    "colour": "#d28e05"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Cylinder",
+    "position": [
+     0,
+     0.75,
+     0
+    ],
+    "size": [
+     0.45,
+     0.7,
+     0.45
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Cylinder",
+   "position": [
+    0,
+    0.6,
+    0
+   ],
+   "size": [
+    1.2,
+    1.2,
+    1.2
+   ]
+  },
+  "colliders": [
+   {
+    "shape": "Sphere",
+    "position": [
+     0,
+     0.05,
+     0
+    ],
+    "size": [
+     0.5,
+     0.5,
+     0.5
+    ],
+    "rotation": [
+     0,
+     0,
+     0
+    ],
+    "sway": [
+     0,
+     0,
+     0
+    ],
+    "frequency": 0.5
+   }
+  ]
+ },
+ {
+  "version": 2,
+  "name": "Zero-g blob",
+  "solver": "DFSPH",
+  "particles": 8000,
+  "frames": 150,
+  "fps": 50,
+  "distribution": "Uniform",
+  "seed": 1,
+  "search": "Compact Hashing",
+  "integrator": "Euler Cromer",
+  "kernel": "Cubic Spline",
+  "kgc": false,
+  "adaptive": true,
+  "thermal": false,
+  "params": {
+   "gravity": 0,
+   "buoyancy": 0.0,
+   "viscosity": 1.0,
+   "xsph": 0.05,
+   "surface_tension": 2.0,
+   "vorticity": 0.0,
+   "wall_friction": 0.05,
+   "loss_of_speed": 0.8,
+   "max_iterations": 60,
+   "density_error": 0.1,
+   "max_iterations_div": 30,
+   "divergence_error": 0.2,
+   "relaxation_factor": 0.5,
+   "alpha_vorticity": 0.5,
+   "pbf_iterations": 5,
+   "pbf_relaxation": 0.05,
+   "pbf_k": 0.002,
+   "stiffness": 600,
+   "sound_speed": 40,
+   "stiffness_n": 7,
+   "alpha": 0.04,
+   "drift": 0.004,
+   "diffusion": 0.0005,
+   "slip": 1.0,
+   "density_diffusion": 0.1,
+   "cfl": 0.4,
+   "delta_time": 1.0,
+   "initial_temperature": 20,
+   "floor_temperature": 80,
+   "ceiling_temperature": 20,
+   "thermal_diffusivity": 0.002,
+   "thermal_expansion": 0.005
+  },
+  "phases": [
+   {
+    "name": "Water",
+    "density": 1000,
+    "viscosity": 0.5,
+    "colour": "#338ced"
+   }
+  ],
+  "bodies": [
+   {
+    "shape": "Box",
+    "position": [
+     0,
+     0.8,
+     0
+    ],
+    "size": [
+     0.7,
+     0.7,
+     0.7
+    ],
+    "velocity": [
+     0,
+     0,
+     0
+    ],
+    "phase": 0,
+    "temperature": 20
+   }
+  ],
+  "tank": {
+   "type": "Sphere",
+   "position": [
+    0,
+    0.8,
+    0
+   ],
+   "size": [
+    1.6,
+    1.6,
+    1.6
+   ]
+  },
+  "colliders": []
+ }
+]

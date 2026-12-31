@@ -1,4 +1,5 @@
-import { View, decodeFrame, decodeMesh, effective, stopsOf } from './view.js';
+import { readProject } from './aim.js';
+import { View, decodeFrame, decodeMesh, decodeField, effective, stopsOf } from './view.js';
 import { h, icon, compact, bytes, slider, select, toggle, vector, segmented, numberInput, lineChart } from './ui.js';
 
 const $ = id => document.getElementById(id);
@@ -10,12 +11,21 @@ const clone = o => structuredClone(o);
 
 let meta, scene, view, run = null, job = null, report = null, stats = [], online = false;
 let mode = 'setup', tab = 'scene', selected = null, gizmo = 'move', frame = 0, playing = 0, following = false, previewCount = null, previewError = null;
-const look = Object.assign({ style: 'Spheres', by: 'speed', ramp: 'Blue', size: 1, limit: coarse ? 60000 : 250000, loop: true, rate: 1, tank: true, colliders: true, grid: true, hud: true, theme: 'auto', auto: true, lo: 0, hi: 1, detail: 'normal', predicted: false }, store.get('look', {}));
+const LOOK = { style: 'Spheres', by: 'speed', ramp: 'Blue', size: 1, limit: coarse ? 60000 : 250000, loop: true, rate: 1, tank: true, colliders: true, grid: true, hud: true, theme: 'auto', auto: true, lo: 0, hi: 1, detail: 'normal', predicted: false,
+  method: 'cubes', smooth: 1, material: 'Water', clarity: 0.6, sunTurn: -40, sunHeight: 50, power: 0.65, ambient: 0.5, shadows: true, ao: 0.8 };
+const LOOK_CHOICES = { style: ['Spheres', 'Dots', 'Surface'], ramp: ['Blue', 'Viridis', 'Inferno', 'Blue to red'], theme: ['auto', 'light', 'dark'], detail: ['low', 'normal', 'high'], method: ['cubes', 'nets', 'sdf'], material: ['Water', 'Glossy', 'Matte', 'Metal'] };
+const LOOK_LIMITS = { size: [0.3, 2], limit: [5000, 1e6], rate: [0.25, 2], smooth: [0, 4], clarity: [0, 1], sunTurn: [-180, 180], sunHeight: [10, 90], power: [0, 1.5], ambient: [0, 1.2], ao: [0, 1] };
+// keep only settings that this version knows, stored ones and those from project files alike
+const cleanLook = raw => Object.fromEntries(Object.entries(LOOK).map(([k, d]) => {
+  const v = raw?.[k], m = LOOK_LIMITS[k]; if (typeof v !== typeof d || (LOOK_CHOICES[k] && !LOOK_CHOICES[k].includes(v)) || (typeof v === 'number' && !Number.isFinite(v))) return [k, d];
+  return [k, m ? Math.min(Math.max(v, m[0]), m[1]) : v];
+}));
+const look = cleanLook(store.get('look', {}));
 const exporting = { format: 'geo', every: 1, first: 0, last: null, prefix: 'particle', detail: 'normal', source: 'simulation' };
 const training = { attribute: 'position', model: 'Recmoid', epochs: 40, curve: [] };
 const casting = { model: 'Recmoid', epochs: 40, beyond: false, frames: 50, guard: true, curve: [], asked: false };
 const MODEL_HELP = { Linear: 'Linear regression on each particle\'s neighbourhood. Fast and simple.', Recmoid: 'Small neural network with rectified sigmoid units. Usually the most accurate.', Laplacian: 'Kernel regression with the Laplacian kernel.' };
-let download = null, warming = false;
+let download = null, warming = false, opening = false;
 const LABELS = { speed: ['Speed', 'm/s'], density: ['Mass density', 'kg/m³'], pressure: ['Pressure', 'Pa'], temperature: ['Temperature', '°C'], vorticity: ['Vorticity', '1/s'], phase: ['Fluid', ''], height: ['Height', 'm'], solid: ['Solid colour', ''], error: ['Prediction error', ''] };
 
 // ------------------------------------------------------------------ server
@@ -42,8 +52,9 @@ function receive(m) {
     if (run && run.id !== old?.id) {
       frames.clear(); stats = []; frame = 0; following = true; download = null; exporting.last = null; exporting.source = 'simulation'; training.curve = []; casting.curve = []; stop();
       if (!old && !store.get('scene')) { scene = clone(run.scene); $('name').value = scene.name; }
-      setMode('results'); view.fit(run.scene.tank);
+      setMode('results'); view.fit(run.scene.tank); applyCamera(savedCamera, run.scene.tank);
     }
+    savedCamera = null;
     if (!run?.forecast) { exporting.source = 'simulation'; if (mode === 'ai') { stop(); setMode('results'); } }
     if (run?.frames && stats.length < run.frames) loadStats();
     if (run?.status === 'error') { following = false; notice(run.message, true); } else if (old?.status === 'error') notice('');
@@ -61,7 +72,8 @@ function receive(m) {
     job = { kind: m.kind, progress: m.progress, message: m.message }; if (m.point) (m.kind === 'forecast' ? casting : training).curve.push(m.point); updateJob();
   } else if (m.type === 'job_done') {
     job = null;
-    if (m.download) { download = { id: m.download, name: m.name, size: m.size }; toast(`${m.name} is ready`); if (exporting.asked && tab !== 'data') openTab('data'); exporting.asked = false; }
+    if (m.project) { if (opening) { applyProject(m.project); savedCamera = m.project.look?.camera; } opening = false; toast(m.message); }
+    else if (m.download) { download = { id: m.download, name: m.name, size: m.size }; toast(`${m.name} is ready`); if (exporting.asked && tab !== 'data') openTab('data'); exporting.asked = false; }
     else if (m.report) { report = m.report; toast('Training finished'); }
     else if (m.forecast) { if (run?.id === m.run) { run.forecast = m.forecast; toast('Forecast ready'); if (casting.asked) watchForecast(); } casting.asked = false; }
     else if (m.message) toast(m.message, !m.ok && !m.cancelled);
@@ -74,16 +86,16 @@ async function loadStats() { const id = run.id; try { const s = await api('stats
 
 const frames = {
   map: new Map(), size: 0, budget: coarse ? 160e6 : 700e6, loading: new Map(),
-  key: i => `${run.id}/${mode === 'ai' ? run.forecast.id : ''}/${i}/${look.style === 'Surface' ? 'mesh' + look.detail : `${colourBy()}/${look.limit}/${showPredicted() ? 1 : 0}`}`,
+  key: i => `${run.id}/${mode === 'ai' ? run.forecast.id : ''}/${i}/${look.style === 'Surface' ? ['mesh', look.detail, look.method, look.smooth].join('-') : `${colourBy()}/${look.limit}/${showPredicted() ? 1 : 0}`}`,
   clear() { this.map.clear(); this.size = 0; },
   get(i) { const k = this.key(i), v = this.map.get(k); if (v) { this.map.delete(k); this.map.set(k, v); } return v; },
   load(i) {
     const k = this.key(i), have = this.get(i); if (have) return Promise.resolve(have);
     if (!this.loading.has(k)) {
       const mesh = look.style === 'Surface', by = colourBy() === 'solid' ? attributes()[0] : colourBy(), ai = mode === 'ai' ? '&source=ai' : '';
-      const url = mesh ? `mesh/${run.id}/${i}?detail=${look.detail}${ai}` : `frame/${run.id}/${i}?by=${by}&max=${look.limit}${showPredicted() ? '&predicted=1' : ''}${ai}`;
+      const url = mesh ? `mesh/${run.id}/${i}?detail=${look.detail}&method=${look.method}&smooth=${look.smooth}${ai}` : `frame/${run.id}/${i}?by=${by}&max=${look.limit}${showPredicted() ? '&predicted=1' : ''}${ai}`;
       this.loading.set(k, api(url, undefined, true).then(r => r.arrayBuffer()).then(b => {
-        const v = mesh ? { mesh: decodeMesh(b) } : { cloud: decodeFrame(b) }; v.bytes = b.byteLength; this.map.set(k, v); this.size += v.bytes;
+        const v = mesh ? look.method === 'sdf' && k.includes('-sdf-') ? { field: decodeField(b) } : { mesh: decodeMesh(b) } : { cloud: decodeFrame(b) }; v.bytes = b.byteLength; this.map.set(k, v); this.size += v.bytes;
         for (const [old, q] of this.map) { if (this.size <= this.budget || old === k) break; this.map.delete(old); this.size -= q.bytes; }
         return v;
       }).finally(() => this.loading.delete(k)));
@@ -116,13 +128,14 @@ async function showFrame() {
 }
 let shown = 0, waiting = false;
 function paint(v) {
-  if (v.mesh) view.setMesh(v.mesh); else view.setFrame(v.cloud);
+  if (v.mesh) view.setMesh(v.mesh); else if (v.field) { if (playing) view.hurry(); view.setField(v.field); } else view.setFrame(v.cloud);
   applyLook(); drawScene(); updateHud();
 }
 function range() { const by = colourBy(); if (by === 'phase') return [0, Math.max(phases().length - 1, 1)]; if (!look.auto && by !== 'error') return [look.lo, look.hi]; const r = (cast() || run)?.ranges[by] || [0, 1]; return r[1] > r[0] ? r : [r[0], r[0] + 1]; }
 function applyLook() {
   const by = mode === 'setup' ? 'phase' : colourBy(), o = view.options, many = phases();
   o.mode = mode === 'setup' ? 'Spheres' : look.style; o.size = look.size; o.ramp = look.ramp; o.range = mode === 'setup' ? [0, Math.max(many.length - 1, 1)] : range();
+  o.light = { turn: look.sunTurn, height: look.sunHeight, power: look.power, ambient: look.ambient, shadows: look.shadows, ao: look.ao, material: look.material, clarity: look.clarity };
   o.solid = by === 'solid' ? many[0] : null; o.palette = by === 'phase' || look.style === 'Surface' ? many : null; view.dirty(); updateLegend();
 }
 
@@ -351,13 +364,21 @@ const pages = {
     const by = ['solid', ...(attributes().length ? attributes() : ['speed', 'density', 'pressure', 'temperature', 'vorticity', 'phase', 'height']), ...(hasError() ? ['error'] : [])];
     return [
       block('Style', segmented(h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Style' }), ['Spheres', 'Dots', 'Surface'], look.style, save('style', true, true)),
-        look.style === 'Surface' ? [h('p', { class: 'note' }, 'A mesh wrapped around the particles. Each frame is built the first time you see it.'), select({ label: 'Mesh detail', value: look.detail, options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']], set: save('detail', false, true) })]
+        look.style === 'Surface' ? [select({ label: 'Method', value: look.method, options: [...Object.entries(meta.methods), ['sdf', 'Distance field']], set: save('method', true, true), help: { cubes: 'Classic triangle mesh of the fluid surface.', nets: 'Triangle mesh with more even triangles.', sdf: 'Ray marches a signed distance field. The only method with see-through water. Heavier on phones.' }[look.method] }),
+          slider({ label: 'Smoothing', value: look.smooth, min: 0, max: 4, step: 1, set: (v, live) => { if (!live) save('smooth', false, true)(v); } }), select({ label: 'Detail', value: look.detail, options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']], set: save('detail', false, true) })]
           : slider({ label: 'Particle size', value: look.size, min: 0.3, max: 2, step: 0.05, unit: '×', set: save('size') })),
       look.style !== 'Surface' && block('Colour', select({ label: 'Colour by', value: look.by, options: by.map(k => [k, LABELS[k][0]]), set: save('by', true, true) }),
         !['solid', 'phase'].includes(look.by) && [select({ label: 'Colour map', value: look.ramp, options: ['Blue', 'Viridis', 'Inferno', 'Blue to red'], set: save('ramp') }),
           look.by !== 'error' && toggle({ label: 'Automatic range', value: look.auto, set: v => { if (!v) [look.lo, look.hi] = range(); save('auto', true)(v); } }),
           !look.auto && look.by !== 'error' && h('div', { class: 'row' }, h('span', {}, `Range (${LABELS[look.by][1] || '–'})`), h('div', { class: 'num' }, numberInput({ value: look.lo, min: -1e9, max: 1e9, label: 'Range minimum', set: save('lo') }), numberInput({ value: look.hi, min: -1e9, max: 1e9, label: 'Range maximum', set: save('hi') })))]),
       look.style !== 'Surface' && block('Performance', slider({ label: 'Particles drawn', value: look.limit, min: 5000, max: meta.max_particles, step: 1000, log: true, help: 'Draws a random sample when a run has more. Simulation and export always use every particle.', set: (v, live) => { if (!live) save('limit', false, true)(v); } })),
+      look.style !== 'Dots' && block('Light and material',
+        select({ label: 'Material', value: look.material, options: LOOK_CHOICES.material, set: save('material', true) }),
+        look.style === 'Surface' && look.method === 'sdf' && look.material === 'Water' && slider({ label: 'Clarity', value: look.clarity, min: 0, max: 1, step: 0.05, set: save('clarity') }),
+        slider({ label: 'Light direction', value: look.sunTurn, min: -180, max: 180, step: 1, unit: '°', set: save('sunTurn') }), slider({ label: 'Light height', value: look.sunHeight, min: 10, max: 90, step: 1, unit: '°', set: save('sunHeight') }),
+        slider({ label: 'Light strength', value: look.power, min: 0, max: 1.5, step: 0.05, set: save('power') }), slider({ label: 'Ambient light', value: look.ambient, min: 0, max: 1.2, step: 0.05, set: save('ambient') }),
+        toggle({ label: 'Shadows', value: look.shadows, set: save('shadows') }), look.style === 'Surface' && slider({ label: 'Contact shading', value: look.ao, min: 0, max: 1, step: 0.05, help: 'Darkens creases and corners that little light reaches.', set: save('ao') }),
+        h('button', { class: 'plain wide', style: 'margin-top:8px', onclick: () => { for (const k of ['material', 'clarity', 'sunTurn', 'sunHeight', 'power', 'ambient', 'shadows', 'ao']) look[k] = LOOK[k]; save('ao', true)(LOOK.ao); } }, 'Reset lighting')),
       block('Show', toggle({ label: 'Tank', value: look.tank, set: save('tank') }), toggle({ label: 'Colliders', value: look.colliders, set: save('colliders') }), toggle({ label: 'Floor grid', value: look.grid, set: save('grid') }), toggle({ label: 'Statistics', value: look.hud, set: save('hud') })),
       block('Appearance', segmented(h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'Theme' }), [['auto', 'Automatic'], ['light', 'Light'], ['dark', 'Dark']], look.theme, v => { save('theme')(v); theme(); render(); })),
     ];
@@ -389,17 +410,22 @@ const pages = {
   },
   data() {
     const ai = exporting.source === 'ai' && run?.forecast, n = (ai || run)?.frames || 0, last = Math.min(exporting.last ?? n - 1, n - 1), f = meta.formats[exporting.format], count = Math.max(0, Math.floor((last - exporting.first) / exporting.every) + 1);
+    const card = download && h('a', { class: 'download', href: `/api/download/${download.id}`, download: download.name }, h('span', {}, h('b', {}, download.name), h('br'), `${bytes(download.size)} · Download`), icon('save')), saved = download?.name.endsWith('.aim');
     return [
+      block('Project', h('p', { class: 'note' }, 'An .aim file keeps everything together: settings, all frames and the AI forecast. Open it later to carry on.'),
+        h('div', { class: 'actions' }, h('button', { class: 'plain', disabled: !!job, onclick: openProject }, 'Open project'), h('button', { class: 'plain', disabled: !!job || busy(), onclick: saveProject }, 'Save project')),
+        h('p', { class: 'note', style: 'margin-top:14px' }, 'Settings are the scene, physics, view, lighting, camera, AI and export options. Importing them from any .aim file keeps your current results.'),
+        h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: importSettings }, 'Import settings'), h('button', { class: 'plain', disabled: !!job, onclick: saveSettings }, 'Save settings')), saved && card),
       block('Export particles', run?.forecast && [segmented(h('div', { class: 'segmented', role: 'radiogroup', 'aria-label': 'What to export' }), [['simulation', 'Simulation'], ['ai', 'AI forecast']], exporting.source, v => { exporting.source = v; exporting.last = null; render(); }), ai && h('p', { class: 'note' }, `Frames 0 to ${ai.start} come from the simulation and ${ai.start + 1} to ${ai.frames - 1} from the AI.`)], h('div', { class: 'formats', role: 'radiogroup', 'aria-label': 'Format' }, Object.entries(meta.formats).map(([k, v]) => h('label', {}, h('input', { type: 'radio', name: 'format', checked: k === exporting.format, onchange: () => { exporting.format = k; render(); } }), h('span', {}, v.label), h('code', {}, '.' + v.ext), h('small', {}, v.note)))),
         h('div', { class: 'row', style: 'margin-top:8px' }, h('span', {}, 'Frames'), h('div', { class: 'num' }, numberInput({ value: exporting.first, min: 0, max: Math.max(n - 1, 0), step: 1, label: 'First frame', set: v => { exporting.first = Math.round(v); render(); } }), h('span', {}, 'to'), numberInput({ value: Math.max(last, 0), min: 0, max: Math.max(n - 1, 0), step: 1, label: 'Last frame', set: v => { exporting.last = Math.round(v); render(); } }))),
         h('div', { class: 'row' }, h('span', {}, 'Every n-th frame'), h('div', { class: 'num' }, numberInput({ value: exporting.every, min: 1, max: 1000, step: 1, label: 'Every n-th frame', set: v => { exporting.every = Math.round(v); render(); } }))),
-        exporting.format === 'obj' && select({ label: 'Mesh detail', value: exporting.detail, options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']], set: v => { exporting.detail = v; } }),
+        meta.shaped.includes(exporting.format) && select({ label: 'Surface detail', value: exporting.detail, options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']], set: v => { exporting.detail = v; } }),
         h('div', { class: 'row' }, h('label', { htmlFor: 'prefix' }, 'File name'), h('input', { id: 'prefix', value: exporting.prefix, maxLength: 40, onchange: e => { exporting.prefix = e.target.value; } })),
-        h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: !count || !n || !!job, onclick: () => attempt(async () => { download = null; exporting.asked = true; await api('export', { run: run.id, ...exporting, last }); }) }, n && count ? `Export ${count} frame${count === 1 ? '' : 's'} as ${f.label}` : 'Export')),
+        h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: !count || !n || !!job, onclick: () => attempt(async () => { download = null; exporting.asked = true; await api('export', { run: run.id, ...exporting, last, method: look.method === 'nets' ? 'nets' : 'cubes', smooth: look.smooth }); }) }, n && count ? `Export ${count} frame${count === 1 ? '' : 's'} as ${f.label}` : 'Export')),
         !n && h('p', { class: 'note', style: 'margin-top:8px' }, 'Run a scene or import particles first.'), jobBox('export'),
-        download && h('a', { class: 'download', href: `/api/download/${download.id}`, download: download.name }, h('span', {}, h('b', {}, download.name), h('br'), `${bytes(download.size)} · Download`), icon('save'))),
+        !saved && card),
       block('Picture and video', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: snapshot }, 'Save image'), h('button', { class: 'plain', onclick: record, disabled: !n, id: 'recordButton' }, recorder ? 'Stop recording' : 'Record video'))),
-      block('Import particles', h('p', { class: 'note' }, 'Choose .geo, .ply, .json, .csv, .txt or .npz frames, or a zip of them. This replaces the current results.'), h('button', { class: 'plain wide', disabled: !!job || busy(), onclick: () => choose('.geo,.ply,.json,.csv,.txt,.npz,.zip', true, importFrames) }, 'Choose files'), jobBox('import')),
+      block('Import particles', h('p', { class: 'note' }, 'Choose .geo, .ply, .json, .csv, .txt or .npz frames, or a zip of them. This replaces the current results.'), h('button', { class: 'plain wide', disabled: !!job || busy(), onclick: () => choose('.aim,.geo,.ply,.json,.csv,.txt,.npz,.zip', true, importFrames) }, 'Choose files'), jobBox('import')),
       block('Scene file', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: openScene }, 'Open scene'), h('button', { class: 'plain', onclick: saveScene }, 'Save scene'))),
       run?.can_continue && !busy() && block('Continue', h('p', { class: 'note' }, 'Carry on from the last frame with the same settings.'), h('button', { class: 'plain wide', onclick: () => attempt(() => api('continue', { frames: 100 })) }, 'Simulate 100 more frames')),
     ];
@@ -492,16 +518,42 @@ function popup(items) {
   m.onkeydown = e => { if (e.key === 'Escape') { close(); b.focus(); } const d = { ArrowDown: 1, ArrowUp: -1 }[e.key]; if (d) { e.preventDefault(); e.stopPropagation(); const l = [...m.querySelectorAll('button:not(:disabled)')]; l[(l.indexOf(document.activeElement) + d + l.length) % l.length].focus(); } };
 }
 const openMenu = () => popup([
-  ['file', 'New scene', () => replaceScene(clone(meta.default))], ['open', 'Open scene…', openScene, 'Ctrl+O'], ['save', 'Save scene', saveScene, 'Ctrl+S'], null,
+  ['file', 'New scene', () => replaceScene(clone(meta.default))], ['open', 'Open project or scene…', openAny, 'Ctrl+O'], ['save', 'Save project', saveProject, 'Ctrl+S', !!job || busy()], ['load', 'Import settings…', importSettings], ['save', 'Save settings only', saveSettings, null, !!job], null,
   ['load', 'Import particles…', () => openTab('data')], ['data', 'Export particles…', () => openTab('data'), 'Ctrl+E'], null,
   ['copy', 'Duplicate selection', duplicate, 'Ctrl+D', !selected || selected.kind === 'tank'], ['bin', 'Delete selection', remove, 'Del', !selected || selected.kind === 'tank'], ['reset', 'Reset view settings', () => { store.set('look', {}); location.reload(); }], null,
   ['phone', 'Use on iPhone…', phoneDialog], ['info', 'Help and shortcuts', help]]);
 function duplicate() { const o = object(); if (!o || selected.kind === 'tank') return; const list = selected.kind === 'body' ? 'bodies' : 'colliders'; if (scene[list].length >= meta.max_bodies) return toast(`At most ${meta.max_bodies} are supported`, true); change(s => { const c = clone(o); c.position[0] = +(c.position[0] + 0.1).toFixed(2); s[list].push(c); selected = { kind: selected.kind, index: s[list].length - 1 }; }, false, true); }
 function remove() { if (!selected || selected.kind === 'tank' || mode !== 'setup') return; change(s => { s[selected.kind === 'body' ? 'bodies' : 'colliders'].splice(selected.index, 1); selected = null; }, false, true); drawGizmo(); }
 function choose(accept, multiple, fn) { const f = $('file'); f.accept = coarse ? '' : accept; f.multiple = multiple; f.value = ''; f.onchange = () => f.files.length && fn([...f.files]); f.click(); }   // iOS greys out unknown extensions
-const openScene = () => choose('.json', false, ([f]) => attempt(async () => { let raw; try { raw = JSON.parse(await f.text()); } catch { throw new Error('That file is not a scene'); } if (!raw || !raw.bodies) throw new Error(raw?.position ? 'That file holds particles. Use Import particles instead' : 'That file is not a scene'); replaceScene(await api('check', raw)); toast(`${scene.name} opened`); }));
+const openAny = () => choose('.aim,.json', false, list => list[0].name.toLowerCase().endsWith('.aim') ? loadProject(list) : loadScene(list));
+const openProject = () => choose('.aim', false, list => loadProject(list));
+const loadProject = list => { if (!list[0].name.toLowerCase().endsWith('.aim')) return toast('Choose an .aim project file', true); opening = true; return importFrames(list); };
+const saveProject = () => attempt(async () => { commit(); if (busy()) throw new Error('Stop the simulation or wait until it has finished before saving the project'); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: scene.name }); });
+// everything besides the scene and the frames: view, lighting, camera, AI and export options
+const settings = () => {
+  const { yaw, pitch, distance, target } = view.camera, only = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k]]));
+  return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']) };
+};
+const saveSettings = () => attempt(async () => { commit(); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: `${scene.name.slice(0, 50)} settings`, frames: false }); });
+const readSettings = async file => { const raw = await readProject(file); return { scene: await api('check', raw.scene), look: raw.look }; };
+const importSettings = () => choose('.aim', false, ([f]) => attempt(async () => { applyProject(await readSettings(f)); toast(run?.frames ? 'Settings imported. Your current results are kept' : 'Settings imported'); }));
+function applyOptions(p) {
+  const put = (to, from, rules) => { for (const [k, fits] of Object.entries(rules)) if (from && fits(from[k])) to[k] = from[k]; }, whole = (a, b) => v => Number.isInteger(v) && v >= a && v <= b, one = list => v => list.includes(v), flag = v => typeof v === 'boolean';
+  put(casting, p?.forecast, { model: one(meta.models), epochs: whole(1, 300), beyond: flag, frames: whole(1, 500), guard: flag });
+  put(training, p?.test, { attribute: one(meta.predict), model: one(meta.models), epochs: whole(1, 300) });
+  put(exporting, p?.export, { format: v => Object.hasOwn(meta.formats, v), every: whole(1, 1000), prefix: v => typeof v === 'string' && v.length <= 40, detail: one(LOOK_CHOICES.detail) });
+}
+let savedCamera = null;
+function applyCamera(c, tank) {
+  const num = (v, a, b) => Number.isFinite(v) && v >= a && v <= b; if (!c || !num(c.yaw, -1e4, 1e4) || !num(c.pitch, -1.56, 1.56)) return;
+  view.fit(tank, [c.yaw, c.pitch]);
+  if (c.moved === true && num(c.distance, 0.05, 200) && Array.isArray(c.target) && c.target.length === 3 && c.target.every(v => num(v, -100, 100))) { view.camera.distance = c.distance; view.camera.target = [...c.target]; view.fitted = null; }
+}
+function applyProject(p) { Object.assign(look, cleanLook(p.look)); store.set('look', look); applyOptions(p.look); replaceScene(p.scene); applyCamera(p.look?.camera, scene.tank); theme(); $('loop').setAttribute('aria-pressed', String(look.loop)); $('rate').value = String(look.rate); }
+const openScene = () => choose('.json', false, list => loadScene(list));
+const loadScene = ([f]) => attempt(async () => { let raw; try { raw = JSON.parse(await f.text()); } catch { throw new Error('That file is not a scene'); } if (!raw || !raw.bodies) throw new Error(raw?.position ? 'That file holds particles. Use Import particles instead' : 'That file is not a scene'); replaceScene(await api('check', raw)); toast(`${scene.name} opened`); });
 function saveScene() { saveBlob(new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' }), (scene.name.replace(/[^\w -]+/g, '').trim() || 'scene') + '.json'); }
-const importFrames = list => attempt(async () => { const d = new FormData(); for (const f of list) d.append('files', f, f.name); toast('Uploading'); await api('import', d); });
+const importFrames = list => attempt(async () => { if (list.some(f => f.name.toLowerCase().endsWith('.aim'))) opening = true; const d = new FormData(); for (const f of list) d.append('files', f, f.name); toast('Uploading'); await api('import', d); });
 function saveBlob(blob, name) { const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
 async function snapshot() { saveBlob(await view.image(), `${scene.name || 'fluid'}-${String(frame).padStart(4, '0')}.png`); }
 let recorder = null;
@@ -521,7 +573,7 @@ function phoneDialog() {
 function help() {
   dialog(h('h2', {}, `Fluid Predictor ${meta.version}`), h('p', { class: 'note' }, 'Build a scene, run it, then inspect or export the particles. The computer running the server does the simulation.'),
     h('h3', {}, 'View'), h('dl', {}, ...[['Orbit', 'Drag'], ['Zoom', 'Scroll or pinch'], ['Pan', 'Right drag, Shift drag or two fingers']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
-    h('h3', {}, 'Keyboard'), h('dl', {}, ...[['Space', 'Play or pause'], ['← →', 'Previous or next frame'], ['Ctrl Enter', 'Run or stop'], ['Ctrl Z', 'Undo'], ['F', 'Fit tank in view'], ['1 – 6', 'Switch panel'], ['Delete', 'Remove the selected object']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
+    h('h3', {}, 'Keyboard'), h('dl', {}, ...[['Space', 'Play or pause'], ['← →', 'Previous or next frame'], ['Ctrl Enter', 'Run or stop'], ['Ctrl Z', 'Undo'], ['Ctrl S', 'Save project'], ['F', 'Fit tank in view'], ['1 – 6', 'Switch panel'], ['Delete', 'Remove the selected object']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
     h('h3', {}, 'Solvers'), h('dl', {}, ...Object.entries(meta.solvers).flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])));
 }
 const toggleRun = () => attempt(async () => { if (busy()) await api('stop', {}); else { commit(); if (phone.matches && sheetLayout.matches) { sheetOpen = false; layoutSheet(); } await api('run', scene); } });
@@ -544,7 +596,7 @@ async function start() {
 }
 function keys(e) {
   const typing = e.target.matches?.('input:not([type=range],[type=checkbox],[type=radio]), select') || $('dialog').open, mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), hit = fn => { e.preventDefault(); fn(); };
-  if (mod && k === 'enter') return hit(toggleRun); if (mod && k === 's') return hit(saveScene); if (mod && k === 'o') return hit(openScene); if (mod && k === 'e') return hit(() => openTab('data'));
+  if (mod && k === 'enter') return hit(toggleRun); if (mod && k === 's') return hit(saveProject); if (mod && k === 'o') return hit(openAny); if (mod && k === 'e') return hit(() => openTab('data'));
   if (typing) return; if (mod && k === 'z') return hit(() => e.shiftKey ? travel(future, past) : travel(past, future)); if (mod && k === 'y') return hit(() => travel(future, past)); if (mod && k === 'd') return hit(duplicate); if (mod) return;
   if (k === ' ' && !e.target.matches?.('button, [type=checkbox], [type=radio]')) return hit(() => playing ? stop() : play(1)); if ((k === 'arrowleft' || k === 'arrowright') && !e.target.matches?.('input')) return hit(() => seek(frame + (k === 'arrowright' ? 1 : -1)));
   if (k === 'f') return hit(() => view.fit(viewed().tank)); if (k === 'delete' || k === 'backspace') return hit(remove); if (k >= '1' && k <= '6') return hit(() => openTab(TABS[k - 1][0]));

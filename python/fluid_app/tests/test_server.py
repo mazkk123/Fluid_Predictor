@@ -75,6 +75,41 @@ async def test_run_forecast_export_and_import(client):
 
 
 @pytest.mark.asyncio
+async def test_project_saves_opens_and_carries_on(client):
+    async def finished(ws):
+        async for m in ws:
+            if (m := m.json())["type"] == "job_done":
+                return m
+
+    s = scene(1, particles=500, frames=12)
+    await post(client, "run", s)
+    run = (await settled(client))["run"]
+    for method in ("cubes", "nets", "sdf"):
+        r = await client.get(f"/api/mesh/{run['id']}/11?method={method}&smooth=2")
+        assert r.status == 200 and len(await r.read()) > 1000
+    assert (await client.get(f"/api/mesh/{run['id']}/11?method=magic")).status == 400
+    await post(client, "forecast", dict(run=run["id"], model="Linear", epochs=2, beyond=True, frames=3))
+    await settled(client)
+    async with client.ws_connect("/ws") as ws:
+        await post(client, "save", dict(scene=s, look=dict(material="Metal"), name="My run/../x"))
+        done = await finished(ws)
+        assert done["name"] == "My runx.aim"
+        data = await (await client.get("/api/download/" + done["download"])).read()
+        form = FormData()
+        form.add_field("files", data, filename="a.aim")
+        await post(client, "save", dict(scene=s, look=dict(material="Metal"), name="s", frames=False))
+        small = await finished(ws)
+        assert small["name"] == "s.aim" and small["size"] < 5000 < len(data)
+        assert (await client.post("/api/import", data=form)).status == 200
+        opened = await finished(ws)
+        assert opened["ok"] and opened["project"]["look"] == dict(material="Metal")
+    new = (await settled(client))["run"]
+    assert new["id"] != run["id"] and new["frames"] == 12 and new["forecast"]["frames"] == 15 and new["can_continue"]
+    await post(client, "continue", dict(frames=4))
+    assert (await settled(client))["run"]["frames"] == 16
+
+
+@pytest.mark.asyncio
 async def test_bad_requests_are_explained(client):
     assert "error" in await post(client, "run", dict(particles="x"), 400)
     assert "error" in await post(client, "forecast", dict(run="gone", model="Linear"), 404)

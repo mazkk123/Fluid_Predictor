@@ -26,10 +26,43 @@ encrypted, so use a network you trust.
 | --- | --- |
 | Scene | Presets, particle count, fluid bodies, tanks, colliders that can move |
 | Physics | 10 solvers, fluids, forces, time stepping, heat, neighbour searches, kernels |
-| View | Spheres, dots or a water surface, coloured by any attribute |
+| View | Spheres and dots coloured by any attribute, or a lit water surface |
 | Analyse | Energy, speed, compression and compute time for each frame |
 | Predict | AI forecast, and a one-frame test of the same kinds of model |
-| Export | Houdini, PLY, VTK, USD, XYZ, CSV, JSON, text, NumPy, OBJ mesh, image, video, and import |
+| Export | Houdini, PLY, VTK, USD, XYZ, CSV, JSON, text, NumPy, OBJ and STL meshes, distance field, image, video, and import. Projects (`.aim`) |
+
+### Surface, light and shading
+The surface is a signed distance field built from the particles and cut by the
+tank and colliders. Pick how it is shown under View > Surface:
+
+- **Marching cubes** and **surface nets** make a triangle mesh, which can be
+  exported as OBJ or STL.
+- **Distance field** ray marches the field itself, with refraction, soft
+  shadows and see-through water. It is the heaviest choice for a phone. The
+  field can be exported for ParaView.
+
+Materials (water, glossy, matte, metal), light direction, height and strength,
+ambient light, shadows and contact shading can be adjusted.
+
+### Project files (.aim)
+"Save project" writes one `.aim` file with every frame, the AI forecast and all
+settings: scene, physics, view, lighting, camera, AI and export options. Opening
+it brings all of that back, and the simulation can carry on from its last frame.
+
+"Save settings" writes a small `.aim` file without frames. "Import settings"
+takes only the settings from any `.aim` file and keeps the current results.
+ A trained model and the one-frame
+test are not stored. The file is a zip of JSON and NumPy arrays, described in
+`python/fluid_app/project.py`. Other programs use the ending `.aim` for
+unrelated files, such as CT scans, which cannot be opened.
+
+### Browser edition
+`python/fluid_app/static/web.html` is a smaller edition that needs no Python: a
+solver in JavaScript (`sim.js`) runs on the phone or computer that opens it. It
+has the viewer, lighting, the single-fluid scenes and `.aim` settings, but no AI
+forecast, recording or export. To host it, put `web.html` (as `index.html`),
+`app.css`, `web.js`, `view.js`, `ui.js`, `aim.js`, `sim.js` and `scenes.json` in
+one folder of any static web host.
 
 ### AI forecast
 A model learns from the frames of a run how each particle reacts to its
@@ -44,7 +77,7 @@ frame. For small scenes it is not always faster than the solver.
 ### Without the interface
 ```
 python -m fluid_app simulate "Dam break" --particles 100000 --frames 200 --export ply usda --out frames
-python -m fluid_app simulate scene.json --forecast 50 --export geo
+python -m fluid_app simulate scene.json --forecast 50 --export geo aim
 ```
 
 ### Tests

@@ -101,6 +101,9 @@ def pack_bounds(scene):
 
 # ------------------------------------------------------------- SIMULATION --------------------------------------------------------------
 
+STATE = ("x", "v", "T", "alpha", "pressure", "guess", "guess_div", "delta", "accel", "evolved")
+
+
 class Simulation:
     """
         One run of a scene. Call `advance_frame()` repeatedly; `snapshot()`
@@ -164,12 +167,36 @@ class Simulation:
         self.ir = 1.0 / rho
         self.mu = self.alpha @ self.visc
 
+    def state(self):
+        """ everything needed to carry on later, in the original particle order """
+        o = np.empty(self.n, np.int64)
+        o[self.ids] = np.arange(self.n)
+        out = {a: getattr(self, a)[o] for a in STATE if getattr(self, a) is not None}
+        return dict(out, time=self.time, frame=self.frame, steps=self.steps, rate_limit=self.rate_limit)
+
+    def restore(self, state):
+        """ carry on from a saved state of the same scene """
+        with COMPUTE_LOCK:
+            back = np.argsort(self.ids)
+            self.kinds, self.ids = self.kinds[back], np.arange(self.n)
+            for a in STATE:
+                have = getattr(self, a)
+                value = np.array(state[a], float) if a in state else None
+                shape = {"x": (self.n, 3), "v": (self.n, 3), "accel": (self.n, 3), "alpha": self.alpha.shape}.get(a, (self.n,))
+                if value is None and have is not None or value is not None and (value.shape != shape or not np.isfinite(value).all()):
+                    raise SimulationError("The saved solver state does not fit this scene")
+                setattr(self, a, value)
+            self.time, self.rate_limit = float(state["time"]), float(state["rate_limit"])
+            self.frame, self.steps = int(state["frame"]), int(state["steps"])
+            self._mix()
+            self._sort()
+            self._find()
+
     # ------------------------------------------------------------------ SHARED STEPS ------------------------------------------------------------------
 
     def _sort(self):
         o = memory_order(self.x, self.h)
-        for name in ("x", "v", "kinds", "T", "alpha", "ir", "mu", "ids", "pressure", "guess", "guess_div",
-                     "delta", "accel", "evolved"):
+        for name in STATE + ("kinds", "ir", "mu", "ids"):
             value = getattr(self, name)
             if value is not None:
                 setattr(self, name, value[o])
