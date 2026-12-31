@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Fluid Predictor</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="theme-color" content="#14181d" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Fluid">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<header class="bar">
+  <img class="mark" src="/static/icon-180.png" alt="" width="26" height="26">
+  <input id="name" class="name" aria-label="Scene name" maxlength="80" autocomplete="off" spellcheck="false">
+  <div class="group">
+    <button id="undo" class="icon" aria-label="Undo" title="Undo (Ctrl+Z)"></button>
+    <button id="redo" class="icon" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"></button>
+  </div>
+  <button id="menu" class="icon" aria-label="Menu" title="Menu" aria-haspopup="menu" aria-expanded="false"></button>
+  <button id="run" class="primary">Run</button>
+</header>
+
+<main id="stage">
+  <canvas id="view" tabindex="0" aria-label="3D particle view. Drag to orbit, scroll or pinch to zoom, use two fingers or right drag to pan."></canvas>
+  <svg id="gizmo" aria-hidden="true"></svg>
+  <div class="overlay top-left">
+    <div id="mode" class="segmented" role="radiogroup" aria-label="View"></div>
+    <dl id="hud"></dl>
+  </div>
+  <div class="overlay top-right" id="tools" role="toolbar" aria-label="View tools" aria-orientation="vertical"></div>
+  <div class="overlay bottom-right" id="legend" hidden></div>
+  <div id="notice" class="notice" hidden></div>
+</main>
+
+<section id="transport" aria-label="Playback">
+  <div class="scrub">
+    <div id="loaded" class="loaded"></div>
+    <input id="seek" type="range" min="0" max="0" value="0" step="1" aria-label="Frame">
+  </div>
+  <div class="keys">
+    <button id="first" class="icon" aria-label="First frame" title="First frame"></button>
+    <button id="back" class="icon" aria-label="Play backwards" title="Play backwards"></button>
+    <button id="prev" class="icon" aria-label="Previous frame" title="Previous frame (←)"></button>
+    <button id="play" class="icon play" aria-label="Play" title="Play (Space)"></button>
+    <button id="next" class="icon" aria-label="Next frame" title="Next frame (→)"></button>
+    <button id="loop" class="icon" aria-label="Loop" title="Loop" aria-pressed="true"></button>
+    <label class="counter"><span class="sr">Current frame</span><input id="frame" inputmode="numeric" value="0"><span id="total">/ 0</span></label>
+    <select id="rate" aria-label="Playback speed"><option value="0.25">¼×</option><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+  </div>
+</section>
+
+<aside id="panel" aria-label="Settings">
+  <div id="grip" class="grip"><span></span></div>
+  <div id="pages"></div>
+</aside>
+<nav id="tabs" role="tablist" aria-label="Settings sections"></nav>
+
+<div id="toasts" role="status" aria-live="polite"></div>
+<dialog id="dialog"></dialog>
+<div id="popup" class="popup" role="menu" hidden></div>
+<input id="file" type="file" hidden>
+<noscript>This app needs JavaScript.</noscript>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>
