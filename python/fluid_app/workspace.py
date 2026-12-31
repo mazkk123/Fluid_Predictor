@@ -12,14 +12,15 @@ from pathlib import Path
 
 import numpy as np
 
-from . import exporters, forecaster, importers, predictor
+from . import exporters, forecaster, importers, predictor, project
 from .cache import FrameCache, Timeline
 from .config import MAX_FRAMES, SceneError, check_runnable, clean_scene, default_scene
 from .engine import Simulation, SimulationError, pack_bounds, seed_particles
-from .meshing import surface
+from .meshing import BAND, METHODS, surface, volume
 
 log = logging.getLogger("fluid_app")
 MAGIC = 0x464C5531
+VOLUME_CELLS = 3_000_000            # 6 MB for each frame sent to the viewer
 
 
 class Busy(RuntimeError):
@@ -44,6 +45,10 @@ class Run:
         self.meshes = {}
         self.forecast = None            # dict(id, line, report) of the latest AI forecast
         self.learner = None             # (settings, trained model), so that forecasting again is quick
+
+    def shape(self, time):
+        """ walls that cut the fluid surface. The tank of imported particles is only a guess, so it is left out """
+        return {} if self.source == "import" else dict(tank=self.scene["tank"], colliders=self.scene["colliders"], time=time)
 
     def frames(self, source):
         """ the simulation itself, or the timeline that continues with the AI forecast """
@@ -216,18 +221,25 @@ class Workspace:
             x, s = x[pick], s[pick]
         return encode(x, s, run.origin, run.extent, index, c.times[index], run.spacing)
 
-    def mesh(self, run_id, index, detail, source="simulation"):
+    def mesh(self, run_id, index, detail, source="simulation", method="cubes", smooth=1):
+        """ the fluid surface: a mesh, or for method "sdf" the distance field itself """
+        if method != "sdf" and method not in METHODS:
+            raise ValueError("Unknown surface method")
         run = self._get(run_id)
         c = run.frames(source)
         if source == "ai" and index <= c.start:
             source = "simulation"
-        meshes, key = run.meshes, (source, index, detail)
+        meshes, key = run.meshes, (source, index, detail, method, smooth)
         if key not in meshes:
-            v, n, f = surface(c.get(index, "position"), run.spacing, detail)
-            if len(meshes) > 60:
+            x, shape = c.get(index, "position"), dict(run.shape(c.times[index]), smooth=smooth)
+            if sum(map(len, meshes.values())) > 300e6:
                 meshes.clear()
-            head = np.array([MAGIC, len(v), len(f), index], np.uint32).tobytes()
-            meshes[key] = head + np.hstack([v, n]).astype("<f4").tobytes() + f.astype("<u4").tobytes()
+            if method == "sdf":
+                meshes[key] = encode_volume(*volume(x, run.spacing, detail, limit=VOLUME_CELLS, side=250, **shape), index)
+            else:
+                v, n, f, open_ = surface(x, run.spacing, detail, method, True, **shape)
+                head = np.array([MAGIC, len(v), len(f), index], np.uint32).tobytes()
+                meshes[key] = head + np.hstack([v, n, open_[:, None]]).astype("<f4").tobytes() + f.astype("<u4").tobytes()
         return meshes[key]
 
     # ------------------------------------------------------------------- JOBS -------------------------------------------------------------------
@@ -271,28 +283,61 @@ class Workspace:
         if self.job:
             self.job["cancel"].set()
 
-    def export(self, run_id, fmt, first, last, every, detail=1.0, prefix="particle", source="simulation"):
+    def export(self, run_id, fmt, first, last, every, detail=1.0, prefix="particle", source="simulation",
+               method="cubes", smooth=1):
         run = self._get(run_id)
         if fmt not in exporters.FORMATS:
             raise ValueError("Unknown export format")
+        if method not in METHODS:
+            method = "cubes"
         cache = run.frames(source)
         frames = range(max(first, 0), min(last, len(cache) - 1) + 1, max(every, 1))
         prefix = "".join(ch for ch in prefix if ch.isalnum() or ch in "-_")[:40] or "particle"
-        origin = exporters.Source(cache, run.spacing, run.scene["fps"], [p["colour"] for p in run.scene["phases"]])
+        origin = exporters.Source(cache, run.spacing, run.scene["fps"], [p["colour"] for p in run.scene["phases"]],
+                                  None if run.source == "import" else run.scene)
 
         def work(job):
             path = self.folder / job["id"]
             try:
                 name = exporters.export(origin, fmt, frames, path, prefix, detail,
-                                        lambda f: self._progress(job, f, f"Writing {fmt}"), job["cancel"].is_set)
+                                        lambda f: self._progress(job, f, f"Writing {fmt}"), job["cancel"].is_set, method, smooth)
             except BaseException:
                 path.unlink(missing_ok=True)
                 raise
-            for key, (p, _) in list(self.downloads.items())[:-2]:       # keep the three newest
-                p.unlink(missing_ok=True)
-                del self.downloads[key]
-            self.downloads[job["id"]] = path, name
-            return dict(download=job["id"], name=name, size=path.stat().st_size)
+            return self._offer(job, path, name)
+        return self._begin("export", work)
+
+    def _offer(self, job, path, name):
+        """ make a finished file available for download """
+        for key, (p, _) in list(self.downloads.items())[:-2]:       # keep the three newest
+            p.unlink(missing_ok=True)
+            del self.downloads[key]
+        self.downloads[job["id"]] = path, name
+        return dict(download=job["id"], name=name, size=path.stat().st_size)
+
+    def save(self, raw, look, name):
+        """ write the whole session to an .aim project """
+        scene = clean_scene(raw)
+        run = self.run
+        if run and run.status in ("running", "starting"):
+            raise Busy("Stop the simulation or wait until it has finished before saving the project")
+        name = ("".join(ch for ch in name if ch.isalnum() or ch in "-_ ").strip()[:60] or "project") + ".aim"
+        content = {}
+        if run and run.cache:
+            cast = run.forecast or {}
+            content = dict(run_scene=run.scene, cache=run.cache, spacing=run.spacing, source=run.source, box=[run.origin, run.extent],
+                           sim=run.sim, line=cast.get("line"), report=cast.get("report"))
+
+        def work(job):
+            path = self.folder / job["id"]
+            try:
+                if not project.save(path, scene, look=look, progress=lambda f: self._progress(job, f, "Saving project"),
+                                    cancelled=job["cancel"].is_set, **content):
+                    raise _Cancelled
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            return self._offer(job, path, name)
         return self._begin("export", work)
 
     def train(self, run_id, attribute, model, epochs):
@@ -355,35 +400,66 @@ class Workspace:
         def work(job):
             self._progress(job, 0.1, "Reading files", force=True)
             cache, spacing = importers.import_files(files)
-            # a new run may hold the lock while it waits for this job to give up
-            while not self.lock.acquire(timeout=0.1):
-                if job["cancel"].is_set():
-                    cache.close()
-                    raise _Cancelled
-            try:
-                if self.run:
-                    self.run.stop.set()
-                if self.thread and self.thread.is_alive():
-                    self.thread.join(120)
-                scene = default_scene()
-                scene["name"] = "Imported particles"
-                if len(cache) > 1:
-                    step = cache.times[1] - cache.times[0]
-                    scene["fps"] = int(min(max(round(1 / step), 10), 120)) if step > 0 else 50
-                run = Run(scene, len(cache), "import")
-                run.cache, run.spacing, run.status = cache, spacing, "done"
-                lo, hi = cache.bounds()
-                pad = 0.02 * float((hi - lo).max()) + 1e-6
-                run.origin, run.extent = (lo - pad).tolist(), (hi - lo + 2 * pad).tolist()
-                mid = (lo + hi) / 2
-                scene["tank"] = dict(type="Cuboid", position=mid.tolist(), size=(hi - lo + spacing).tolist())
-                scene["bodies"], scene["colliders"] = [], []
-                old, self.run = self.run, run
-                self.report = None
-                self._release(old)
-            finally:
-                self.lock.release()
+            scene = default_scene()
+            scene["name"] = "Imported particles"
+            if len(cache) > 1:
+                step = cache.times[1] - cache.times[0]
+                scene["fps"] = int(min(max(round(1 / step), 10), 120)) if step > 0 else 50
+            run = Run(scene, len(cache), "import")
+            run.cache, run.spacing, run.status = cache, spacing, "done"
+            lo, hi = cache.bounds()
+            pad = 0.02 * float((hi - lo).max()) + 1e-6
+            run.origin, run.extent = (lo - pad).tolist(), (hi - lo + 2 * pad).tolist()
+            scene["tank"] = dict(type="Cuboid", position=((lo + hi) / 2).tolist(), size=(hi - lo + spacing).tolist())
+            scene["bodies"], scene["colliders"] = [], []
+            self._replace(run, job)
             return dict(message=f"Imported {len(cache)} frames of {cache.count:,} particles")
+        return self._begin("import", work)
+
+    def _replace(self, run, job):
+        """ show a loaded run in place of the current one """
+        # a new run may hold the lock while it waits for this job to give up
+        while not self.lock.acquire(timeout=0.1):
+            if job["cancel"].is_set():
+                self._release(run)
+                raise _Cancelled
+        try:
+            if self.run:
+                self.run.stop.set()
+            if self.thread and self.thread.is_alive():
+                self.thread.join(120)
+            old, self.run = self.run, run
+            self.report = None
+            self._release(old)
+        finally:
+            self.lock.release()
+
+    def open(self, path):
+        """ load an .aim project. Its frames replace the current run """
+        def work(job):
+            data = project.load(path, lambda f: self._progress(job, f, "Opening project"), job["cancel"].is_set)
+            if data is None:
+                raise _Cancelled
+            cache = data.get("cache")
+            note = "Project opened"
+            if cache:
+                run = Run(data["run_scene"], len(cache), data["source"])
+                run.cache, run.spacing, run.status = cache, data["spacing"], "done"
+                run.origin, run.extent = data["box"]
+                if "line" in data:
+                    run.forecast = dict(id=job["id"], line=data["line"], report=data["report"])
+                if data["state"] and run.source == "simulation":
+                    try:
+                        sim = Simulation(run.scene)
+                        if sim.n == cache.count:
+                            sim.restore(data["state"])
+                            run.sim = sim
+                    except (SimulationError, SceneError, KeyError, ValueError, TypeError):
+                        pass
+                    if run.sim is None:
+                        note = "Project opened. It cannot be simulated further, but its frames are complete"
+                self._replace(run, job)
+            return dict(project=dict(scene=data["scene"], look=data["look"]), message=note)
         return self._begin("import", work)
 
     # ------------------------------------------------------------------ STATE -------------------------------------------------------------------
@@ -408,6 +484,14 @@ class Workspace:
 
 class _Cancelled(Exception):
     pass
+
+
+def encode_volume(d, lo, cell, index):
+    """ 64 byte header, then half floats: distance in cells, x running fastest """
+    head = np.zeros(16, np.uint32)
+    head[:5] = MAGIC, *d.shape, index
+    head[5:9] = np.array([*lo, cell], np.float32).view(np.uint32)
+    return head.tobytes() + np.clip(d / cell, -BAND, BAND).ravel(order="F").astype("<f2").tobytes()
 
 
 def encode(x, s, origin, extent, index, time_, spacing):

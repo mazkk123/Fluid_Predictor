@@ -12,7 +12,8 @@ from pathlib import Path
 def simulate(a):
     from .cache import FrameCache, Timeline
     from .config import clean_scene, presets
-    from .engine import Simulation
+    from . import project
+    from .engine import Simulation, pack_bounds
     from .exporters import Source, export_folder
 
     named = {p["name"].lower(): p["scene"] for p in presets()}
@@ -45,8 +46,14 @@ def simulate(a):
             line = Timeline(cache, future, start)
             print(f"\n{a.forecast} more frames by the AI forecast, {report['seconds']:.3f} s each")
         frames = line or cache
-        source = Source(frames, sim.spacing, scene["fps"], [p["colour"] for p in scene["phases"]])
+        source = Source(frames, sim.spacing, scene["fps"], [p["colour"] for p in scene["phases"]], scene)
         for fmt in a.export:
+            if fmt == "aim":
+                Path(a.out).mkdir(parents=True, exist_ok=True)
+                project.save(Path(a.out) / f"{a.prefix}.aim", scene, scene, cache, sim.spacing, box=pack_bounds(scene), sim=sim,
+                             line=line, report=report if line else None)
+                print(f"wrote {a.prefix}.aim to {a.out}")
+                continue
             export_folder(source, fmt, range(0, len(frames), a.every), Path(a.out), a.prefix)
             print(f"wrote {fmt} to {a.out}")
     finally:
@@ -71,7 +78,8 @@ def main():
     run.add_argument("--frames", type=int)
     run.add_argument("--solver", choices=SOLVERS)
     run.add_argument("--forecast", type=int, metavar="N", help="train on the run, then let the AI add N more frames")
-    run.add_argument("--export", nargs="+", choices=FORMATS, default=["geo"])
+    run.add_argument("--export", nargs="+", choices=[*FORMATS, "aim"], default=["geo"],
+                     help="aim is a whole project that the app can open")
     run.add_argument("--every", type=int, default=1, help="export every n-th frame")
     run.add_argument("--out", default="Particle")
     run.add_argument("--prefix", default="particle")

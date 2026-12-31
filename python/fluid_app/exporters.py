@@ -8,7 +8,7 @@ import zipfile
 
 import numpy as np
 
-from .meshing import surface
+from .meshing import surface, volume
 
 FORMATS = {
     "geo": dict(label="Houdini", ext="geo", note="Classic ASCII point cloud with colour, size, velocity and id"),
@@ -20,9 +20,12 @@ FORMATS = {
     "json": dict(label="JSON", ext="json", note="Arrays per frame, can be imported again"),
     "txt": dict(label="Text", ext="txt", note="Space separated columns, can be imported again"),
     "npz": dict(label="NumPy", ext="npz", note="Compact arrays for Python analysis"),
-    "obj": dict(label="Surface mesh", ext="obj", note="Reconstructed fluid surface as a triangle mesh"),
+    "obj": dict(label="Surface mesh", ext="obj", note="Fluid surface as a triangle mesh with normals"),
+    "stl": dict(label="Surface for CAD", ext="stl", note="The same surface as binary STL, for 3D printing and CAD"),
+    "sdf": dict(label="Distance field", ext="vtk", note="Signed distance volume on a grid, for ParaView and level set tools"),
 }
 SINGLE = ("usda", "xyz")
+SHAPED = ("obj", "stl", "sdf")          # built from the reconstructed surface
 
 
 class ExportCancelled(Exception):
@@ -40,10 +43,10 @@ def _rows(fmt, table):
 class Source:
     """ everything an exporter needs to know about a run """
 
-    def __init__(self, cache, spacing, fps, colours, solver="", name="fluid"):
+    def __init__(self, cache, spacing, fps, colours, scene=None):
         self.cache, self.spacing, self.fps = cache, spacing, fps
         self.colours = np.array([[int(c[i:i + 2], 16) / 255 for i in (1, 3, 5)] for c in colours] or [[1, 1, 1]])
-        self.solver, self.name = solver, name
+        self.scene = scene              # tank and colliders that cut the surface, None when unknown
 
     def colour(self, i):
         """ fluid colour per particle, blended for mixtures """
@@ -54,6 +57,12 @@ class Source:
         b = np.minimum(a + 1, len(self.colours) - 1)
         t = (p - a)[:, None]
         return self.colours[a] * (1 - t) + self.colours[b] * t
+
+    def shape(self, i, smooth):
+        """ options of the surface reconstruction for frame i """
+        if not self.scene:
+            return dict(smooth=smooth)
+        return dict(smooth=smooth, tank=self.scene["tank"], colliders=self.scene["colliders"], time=self.cache.times[i])
 
     def extras(self):
         return [a for a in ("density", "pressure", "temperature", "vorticity", "phase") if a in self.cache.attributes]
@@ -154,14 +163,32 @@ def _npz(s, i):
     return out.getvalue()
 
 
-def _obj(s, i, detail=1.0):
-    v, n, f = surface(s.cache.get(i, "position"), s.spacing, detail)
+def _obj(s, i, detail=1.0, method="cubes", smooth=1):
+    v, n, f = surface(s.cache.get(i, "position"), s.spacing, detail, method, **s.shape(i, smooth))
     f = f + 1
     return ("# fluid surface\n" + _rows("v %.6g %.6g %.6g\n", v) + _rows("vn %.4f %.4f %.4f\n", n)
             + _rows("f %d//%d %d//%d %d//%d\n", np.repeat(f, 2, axis=1))).encode()
 
 
-WRITERS = dict(geo=_geo, ply=_ply, vtk=_vtk, json=_json, npz=_npz, obj=_obj,
+def _stl(s, i, detail=1.0, method="cubes", smooth=1):
+    v, _n, f = surface(s.cache.get(i, "position"), s.spacing, detail, method, **s.shape(i, smooth))
+    out = np.zeros(len(f), [("normal", "<f4", 3), ("corners", "<f4", (3, 3)), ("pad", "<u2")])
+    out["corners"] = v[f]
+    n = np.cross(out["corners"][:, 1] - out["corners"][:, 0], out["corners"][:, 2] - out["corners"][:, 0])
+    out["normal"] = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-20)
+    return b"fluid surface".ljust(80) + np.uint32(len(f)).tobytes() + out.tobytes()
+
+
+def _sdf(s, i, detail=1.0, method="cubes", smooth=1):
+    d, lo, cell = volume(s.cache.get(i, "position"), s.spacing, detail, **s.shape(i, smooth))
+    size, corner = " ".join(map(str, d.shape)), " ".join(f"{v:.8g}" for v in lo)
+    head = (f"# vtk DataFile Version 3.0\nsigned distance t={s.cache.times[i]:.6f}\nBINARY\nDATASET STRUCTURED_POINTS\n"
+            f"DIMENSIONS {size}\nORIGIN {corner}\nSPACING {cell:.8g} {cell:.8g} {cell:.8g}\n"
+            f"POINT_DATA {d.size}\nSCALARS distance float 1\nLOOKUP_TABLE default\n")
+    return head.encode() + d.ravel(order="F").astype(">f4").tobytes() + b"\n"
+
+
+WRITERS = dict(geo=_geo, ply=_ply, vtk=_vtk, json=_json, npz=_npz, obj=_obj, stl=_stl, sdf=_sdf,
                csv=lambda s, i: _table(s, i, ",", False), txt=lambda s, i: _table(s, i, " ", True))
 
 
@@ -202,7 +229,8 @@ def _usda(s, frames):
     yield ("    int64[] ids = [" + ", ".join(map(str, range(n))) + "]\n}\n").encode()
 
 
-def export(source, fmt, frames, path, prefix="particle", detail=1.0, progress=lambda f: None, cancelled=lambda: False):
+def export(source, fmt, frames, path, prefix="particle", detail=1.0, progress=lambda f: None, cancelled=lambda: False,
+           method="cubes", smooth=1):
     """
         write frames to path. A single file is written directly, a sequence
         becomes a zip. returns the suggested download name
@@ -224,19 +252,21 @@ def export(source, fmt, frames, path, prefix="particle", detail=1.0, progress=la
                 progress(min(k / passes, 1.0))
         return f"{prefix}.{fmt}"
 
-    write = (lambda s, i: _obj(s, i, detail)) if fmt == "obj" else WRITERS[fmt]
+    write, ext = WRITERS[fmt], FORMATS[fmt]["ext"]
+    if fmt in SHAPED:
+        write = lambda s, i: WRITERS[fmt](s, i, detail, method, smooth)
     if len(frames) == 1:
         with open(path, "wb") as f:
             f.write(write(source, frames[0]))
         progress(1.0)
-        return f"{prefix}.{frames[0]:04d}.{fmt}"
+        return f"{prefix}.{frames[0]:04d}.{ext}"
 
     packed = zipfile.ZIP_STORED if fmt in ("ply", "vtk", "npz") else zipfile.ZIP_DEFLATED
     with zipfile.ZipFile(path, "w", packed, compresslevel=1) as z:
         for k, i in enumerate(frames):
             if cancelled():
                 raise ExportCancelled
-            z.writestr(f"{prefix}.{i:04d}.{fmt}", write(source, i))
+            z.writestr(f"{prefix}.{i:04d}.{ext}", write(source, i))
             progress((k + 1) / len(frames))
         if fmt == "vtk":
             series = {"file-series-version": "1.0",
@@ -252,5 +282,5 @@ def export_folder(source, fmt, frames, folder, prefix="particle", detail=1.0, pr
         export(source, fmt, frames, folder / f"{prefix}.{fmt}", prefix, detail, progress)
         return
     for k, i in enumerate(frames):
-        export(source, fmt, [i], folder / f"{prefix}.{i:04d}.{fmt}", prefix, detail)
+        export(source, fmt, [i], folder / f"{prefix}.{i:04d}.{FORMATS[fmt]['ext']}", prefix, detail)
         progress((k + 1) / len(frames))
