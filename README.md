@@ -3,6 +3,60 @@ Using a mixture of different Langrangian fluid solver methods,
 this project aims to be a comprehensive fluid solver involving
 9 different fluid solver algorithms. 
 
+## The app
+`python/fluid_app` is a rewrite that runs in the browser, on a desktop or an
+iPhone. It simulates up to a million particles, plays them back, forecasts the
+motion with AI and exports the result.
+
+```
+cd python
+pip install -r requirements.txt
+python -m fluid_app
+```
+
+The first run takes some extra seconds while the solvers are compiled. The
+computer running this command does the simulating, the browser only shows it.
+
+**On an iPhone:** start with `python -m fluid_app --lan` and open the printed
+link in Safari on the same Wi-Fi. Share > Add to Home Screen gives it an icon.
+The link holds a key that keeps others out, but the connection is not
+encrypted, so use a network you trust.
+
+| Panel | What it does |
+| --- | --- |
+| Scene | Presets, particle count, fluid bodies, tanks, colliders that can move |
+| Physics | 10 solvers, fluids, forces, time stepping, heat, neighbour searches, kernels |
+| View | Spheres, dots or a water surface, coloured by any attribute |
+| Analyse | Energy, speed, compression and compute time for each frame |
+| Predict | AI forecast, and a one-frame test of the same kinds of model |
+| Export | Houdini, PLY, VTK, USD, XYZ, CSV, JSON, text, NumPy, OBJ mesh, image, video, and import |
+
+### AI forecast
+A model learns from the frames of a run how each particle reacts to its
+neighbours and the walls. It then moves the fluid by itself, feeding its own
+output back in, without the solver. It can be tested against frames it has not
+seen, or continue past the end of the run. "Keep volume" adds a small physics
+correction after every AI step. Without it the forecast is the model alone.
+
+A model knows only the run it learned from, and its error grows with every
+frame. For small scenes it is not always faster than the solver.
+
+### Without the interface
+```
+python -m fluid_app simulate "Dam break" --particles 100000 --frames 200 --export ply usda --out frames
+python -m fluid_app simulate scene.json --forecast 50 --export geo
+```
+
+### Tests
+```
+pip install -r requirements-dev.txt
+python -m pytest fluid_app
+```
+
+The earlier desktop app (`python/widgets`, `python/Fluid_Calculations` and the
+folders beside them) is unchanged. FBX and Alembic are not supported in the new
+app, USD takes their place for animated points.
+
 ## Weighting Kernels
 In an SPH approximation of fluids, different weighting 
 kernels are used as approximators for computing various

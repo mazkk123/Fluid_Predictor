@@ -1,0 +1,428 @@
+"""
+    The running state behind the interface: one simulation, its frames, and the
+    background jobs (simulate, export, train, forecast, import). Every connected browser
+    sees the same workspace, so a run started on a desktop can be watched on a phone.
+"""
+import logging
+import tempfile
+import threading
+import time
+import uuid
+from pathlib import Path
+
+import numpy as np
+
+from . import exporters, forecaster, importers, predictor
+from .cache import FrameCache, Timeline
+from .config import MAX_FRAMES, SceneError, check_runnable, clean_scene, default_scene
+from .engine import Simulation, SimulationError, pack_bounds, seed_particles
+from .meshing import surface
+
+log = logging.getLogger("fluid_app")
+MAGIC = 0x464C5531
+
+
+class Busy(RuntimeError):
+    pass
+
+
+class Run:
+    def __init__(self, scene, frames, source="simulation"):
+        self.id = uuid.uuid4().hex[:10]
+        self.scene = scene
+        self.source = source
+        self.target = frames
+        self.status = "starting"
+        self.message = ""
+        self.cache = None
+        self.sim = None
+        self.spacing = 0.0
+        self.origin = [0, 0, 0]
+        self.extent = [1, 1, 1]
+        self.stop = threading.Event()
+        self.order = None
+        self.meshes = {}
+        self.forecast = None            # dict(id, line, report) of the latest AI forecast
+        self.learner = None             # (settings, trained model), so that forecasting again is quick
+
+    def frames(self, source):
+        """ the simulation itself, or the timeline that continues with the AI forecast """
+        if source != "ai":
+            return self.cache
+        forecast = self.forecast
+        if not forecast:
+            raise KeyError("There is no forecast for this run")
+        return forecast["line"]
+
+    def drop_forecast(self):
+        old, self.forecast = self.forecast, None
+        self.meshes = {}
+        if old:
+            old["line"].close()
+
+    def thinned(self, limit):
+        """ a fixed random subset, so that thinning never flickers between frames """
+        n = self.cache.count
+        if limit >= n:
+            return None
+        if self.order is None:
+            self.order = np.random.default_rng(0).permutation(n)
+        return np.sort(self.order[:limit])
+
+    def describe(self):
+        c = self.cache
+        return dict(id=self.id, status=self.status, message=self.message, source=self.source, scene=self.scene,
+                    frames=len(c) if c else 0, target=self.target, count=c.count if c else 0, spacing=self.spacing,
+                    fps=self.scene["fps"], attributes=c.scalars() if c else [], can_continue=self.sim is not None,
+                    ranges=dict(c.ranges) if c else {}, stats=c.stats[-1] if c and c.stats else None,
+                    velocity=bool(c and "velocity" in c.attributes),
+                    predicted=sorted(c.predictions) if c else [], forecast=self.describe_forecast())
+
+    def describe_forecast(self):
+        f = self.forecast
+        return f and dict(id=f["id"], start=f["line"].start, frames=len(f["line"]), attributes=f["line"].scalars(),
+                          ranges=f["line"].ranges, report=f["report"])
+
+
+class Workspace:
+    def __init__(self, notify=lambda event: None):
+        self.notify = notify
+        self.run = None
+        self.job = None                 # export or training
+        self.report = None
+        self.thread = None
+        self.lock = threading.RLock()
+        self.folder = Path(tempfile.mkdtemp(prefix="fluid-exports-"))
+        self.downloads = {}
+
+    # ----------------------------------------------------------------- SIMULATE -----------------------------------------------------------------
+
+    def start(self, raw):
+        scene = clean_scene(raw)
+        check_runnable(scene)
+        with self.lock:
+            self._halt()
+            old, self.run = self.run, Run(scene, scene["frames"])
+            self.report = None
+            self._release(old)
+            self._spawn(self.run)
+        return self.run
+
+    def extend(self, frames):
+        with self.lock:
+            run = self.run
+            if not run or not run.sim or run.status in ("running", "starting"):
+                raise Busy("There is no finished simulation to continue")
+            self._no_job()
+            frames = max(1, min(int(frames), MAX_FRAMES - len(run.cache)))
+            if len(run.cache) >= MAX_FRAMES:
+                raise Busy(f"A run holds at most {MAX_FRAMES} frames")
+            run.target = len(run.cache) + frames
+            run.stop.clear()
+            run.cache.predictions = {}
+            run.drop_forecast()
+            self.report = None
+            self._spawn(run)
+
+    def stop(self):
+        if self.run:
+            self.run.stop.set()
+
+    def _spawn(self, run):
+        run.status = "starting"
+        run.message = "Preparing particles"
+        self.thread = threading.Thread(target=self._simulate, args=(run,), daemon=True, name="simulate")
+        self.thread.start()
+
+    def _halt(self):
+        """ stop everything that reads or writes the current run """
+        if self.job:
+            self.job["cancel"].set()
+            thread = self.job["thread"]
+            if thread is not threading.current_thread():
+                thread.join(60)
+        if self.run:
+            self.run.stop.set()
+        if self.thread and self.thread.is_alive():
+            self.thread.join(120)
+            if self.thread.is_alive():
+                raise Busy("The previous run is still stopping. Try again in a moment")
+
+    def _release(self, run):
+        if run and run.cache:
+            run.drop_forecast()
+            run.cache.close()
+
+    def _simulate(self, run):
+        try:
+            if run.sim is None:
+                self._state()
+                sim = Simulation(run.scene)
+                run.spacing = sim.spacing
+                run.origin, run.extent = pack_bounds(run.scene)
+                run.cache = FrameCache(sim.n)
+                run.cache.append(sim.snapshot(), 0.0, sim.stats)
+                run.sim = sim
+            run.status, run.message = "running", ""
+            self._state()
+            sim = run.sim
+            while len(run.cache) < run.target:
+                if not sim.advance_frame(run.stop.is_set):
+                    break
+                run.cache.append(sim.snapshot(), sim.time, sim.stats)
+                self.notify(dict(type="frame", run=run.id, frames=len(run.cache), stats=sim.stats, ranges=dict(run.cache.ranges)))
+            run.status = "done" if len(run.cache) >= run.target else "stopped"
+        except SimulationError as e:
+            run.status, run.message, run.sim = "error", str(e), None
+        except Exception as e:
+            log.exception("simulation failed")
+            run.status, run.message, run.sim = "error", f"Unexpected error: {e}", None
+        self._state()
+
+    @staticmethod
+    def preview(raw):
+        """ seeded particles of a scene without running it """
+        scene = clean_scene(raw)
+        x, owner, spacing = seed_particles(scene)
+        phase = np.array([b["phase"] for b in scene["bodies"]])[owner]
+        return x, phase, spacing
+
+    # ------------------------------------------------------------------ FRAMES ------------------------------------------------------------------
+
+    def _get(self, run_id):
+        run = self.run
+        if not run or run.id != run_id or not run.cache:
+            raise KeyError("That run is no longer loaded")
+        return run
+
+    def frame(self, run_id, index, by="speed", limit=10 ** 9, predicted=False, source="simulation"):
+        """ quantised particle positions and one scalar, ready for the GPU """
+        run = self._get(run_id)
+        c = run.frames(source)
+        ai = source == "ai"
+        guess = c.predictions.get(index) if not ai and (predicted or by == "error") else None
+        if by == "error" and ai:
+            s = c.error(index)
+            s = np.zeros(c.count, np.float32) if s is None else s
+        elif by == "error":
+            s = guess["error"] if guess else np.zeros(c.count, np.float32)
+        else:
+            s = c.scalar(index, by)
+        x = c.get(index, "position")
+        if predicted and guess is not None and guess["value"].shape[1] == 3 and self.report["attribute"] == "position":
+            x = guess["value"]
+        pick = run.thinned(limit)
+        if pick is not None:
+            x, s = x[pick], s[pick]
+        return encode(x, s, run.origin, run.extent, index, c.times[index], run.spacing)
+
+    def mesh(self, run_id, index, detail, source="simulation"):
+        run = self._get(run_id)
+        c = run.frames(source)
+        if source == "ai" and index <= c.start:
+            source = "simulation"
+        meshes, key = run.meshes, (source, index, detail)
+        if key not in meshes:
+            v, n, f = surface(c.get(index, "position"), run.spacing, detail)
+            if len(meshes) > 60:
+                meshes.clear()
+            head = np.array([MAGIC, len(v), len(f), index], np.uint32).tobytes()
+            meshes[key] = head + np.hstack([v, n]).astype("<f4").tobytes() + f.astype("<u4").tobytes()
+        return meshes[key]
+
+    # ------------------------------------------------------------------- JOBS -------------------------------------------------------------------
+
+    def _no_job(self):
+        if self.job:
+            raise Busy(f"Wait for the current {self.job['kind']} to finish, or cancel it")
+
+    def _begin(self, kind, work):
+        with self.lock:
+            self._no_job()
+            job = dict(id=uuid.uuid4().hex[:10], kind=kind, progress=0.0, message="", cancel=threading.Event())
+            job["thread"] = threading.Thread(target=self._work, args=(job, work), daemon=True, name=kind)
+            self.job = job
+            job["thread"].start()
+            return job
+
+    def _work(self, job, work):
+        result = dict(type="job_done", kind=job["kind"], ok=True)
+        try:
+            result.update(work(job) or {})
+        except (exporters.ExportCancelled, _Cancelled):
+            result.update(ok=False, cancelled=True, message=f"{job['kind'].capitalize()} cancelled")
+        except (ValueError, KeyError, IndexError) as e:
+            result.update(ok=False, message=str(e.args[0]) if e.args else "Something went wrong")
+        except Exception as e:
+            log.exception("%s failed", job["kind"])
+            result.update(ok=False, message=f"Unexpected error: {e}")
+        self.job = None
+        self.notify(result)
+        self._state()
+
+    def _progress(self, job, fraction, message="", **extra):
+        now = time.monotonic()
+        job["progress"], job["message"] = round(float(fraction), 4), message
+        if extra or now - job.get("sent", 0) > 0.15:
+            job["sent"] = now
+            self.notify(dict(type="job", kind=job["kind"], progress=job["progress"], message=message, **extra))
+
+    def cancel(self):
+        if self.job:
+            self.job["cancel"].set()
+
+    def export(self, run_id, fmt, first, last, every, detail=1.0, prefix="particle", source="simulation"):
+        run = self._get(run_id)
+        if fmt not in exporters.FORMATS:
+            raise ValueError("Unknown export format")
+        cache = run.frames(source)
+        frames = range(max(first, 0), min(last, len(cache) - 1) + 1, max(every, 1))
+        prefix = "".join(ch for ch in prefix if ch.isalnum() or ch in "-_")[:40] or "particle"
+        origin = exporters.Source(cache, run.spacing, run.scene["fps"], [p["colour"] for p in run.scene["phases"]])
+
+        def work(job):
+            path = self.folder / job["id"]
+            try:
+                name = exporters.export(origin, fmt, frames, path, prefix, detail,
+                                        lambda f: self._progress(job, f, f"Writing {fmt}"), job["cancel"].is_set)
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            for key, (p, _) in list(self.downloads.items())[:-2]:       # keep the three newest
+                p.unlink(missing_ok=True)
+                del self.downloads[key]
+            self.downloads[job["id"]] = path, name
+            return dict(download=job["id"], name=name, size=path.stat().st_size)
+        return self._begin("export", work)
+
+    def train(self, run_id, attribute, model, epochs):
+        run = self._get(run_id)
+        if run.status in ("running", "starting"):
+            raise Busy("Wait for the simulation to finish before training")
+
+        def work(job):
+            points = []
+
+            def progress(stage, fraction, point):
+                share = {"Reading frames": (0, 0.25), "Training": (0.25, 0.55), "Testing": (0.8, 0.2)}[stage]
+                if point:
+                    points.append(point)
+                self._progress(job, share[0] + share[1] * fraction, stage, **(dict(point=point) if point else {}))
+            report = predictor.train(run.cache, run.spacing, run.scene["fps"], attribute, model, epochs,
+                                     progress=progress, cancelled=job["cancel"].is_set)
+            if report is None:
+                raise _Cancelled
+            self.report = report
+            return dict(report=report)
+        return self._begin("training", work)
+
+    def forecast(self, run_id, model, epochs, beyond, frames, guard):
+        """ let a trained model carry the fluid forward without the solver """
+        run = self._get(run_id)
+        if run.status in ("running", "starting"):
+            raise Busy("Wait for the simulation to finish before forecasting")
+        if model not in predictor.MODELS:
+            raise ValueError("Unknown model")
+        if beyond:
+            frames = min(frames, MAX_FRAMES - len(run.cache))
+            if frames < 1:
+                raise ValueError(f"This run already has the most frames a timeline can hold ({MAX_FRAMES})")
+        settings = (model, epochs, beyond, len(run.cache))
+        trained = run.learner[1] if run.learner and run.learner[0] == settings else None
+
+        def work(job):
+            shares = {"Forecasting": (0, 1)} if trained else {"Reading frames": (0, 0.3), "Training": (0.3, 0.4), "Forecasting": (0.7, 0.3)}
+
+            def progress(stage, fraction, point):
+                at, share = shares[stage]
+                self._progress(job, at + share * fraction, stage, **(dict(point=point) if point else {}))
+            result = forecaster.forecast(run.cache, run.spacing, run.scene, model, epochs, beyond, frames, guard, trained,
+                                         progress=progress, cancelled=job["cancel"].is_set)
+            if result is None:
+                raise _Cancelled
+            report, future, start, learner = result
+            line = Timeline(run.cache, future, start)
+            if not beyond:
+                line.ranges["error"] = 0.0, report["error_range"]
+            run.learner = settings, learner
+            run.drop_forecast()
+            run.forecast = dict(id=job["id"], line=line, report=report)
+            return dict(run=run.id, forecast=run.describe_forecast())
+        return self._begin("forecast", work)
+
+    def load(self, files):
+        """ replace the current run with imported frames """
+        def work(job):
+            self._progress(job, 0.1, "Reading files", force=True)
+            cache, spacing = importers.import_files(files)
+            # a new run may hold the lock while it waits for this job to give up
+            while not self.lock.acquire(timeout=0.1):
+                if job["cancel"].is_set():
+                    cache.close()
+                    raise _Cancelled
+            try:
+                if self.run:
+                    self.run.stop.set()
+                if self.thread and self.thread.is_alive():
+                    self.thread.join(120)
+                scene = default_scene()
+                scene["name"] = "Imported particles"
+                if len(cache) > 1:
+                    step = cache.times[1] - cache.times[0]
+                    scene["fps"] = int(min(max(round(1 / step), 10), 120)) if step > 0 else 50
+                run = Run(scene, len(cache), "import")
+                run.cache, run.spacing, run.status = cache, spacing, "done"
+                lo, hi = cache.bounds()
+                pad = 0.02 * float((hi - lo).max()) + 1e-6
+                run.origin, run.extent = (lo - pad).tolist(), (hi - lo + 2 * pad).tolist()
+                mid = (lo + hi) / 2
+                scene["tank"] = dict(type="Cuboid", position=mid.tolist(), size=(hi - lo + spacing).tolist())
+                scene["bodies"], scene["colliders"] = [], []
+                old, self.run = self.run, run
+                self.report = None
+                self._release(old)
+            finally:
+                self.lock.release()
+            return dict(message=f"Imported {len(cache)} frames of {cache.count:,} particles")
+        return self._begin("import", work)
+
+    # ------------------------------------------------------------------ STATE -------------------------------------------------------------------
+
+    def state(self):
+        job = self.job
+        return dict(type="state", run=self.run.describe() if self.run else None, report=self.report,
+                    job=dict(kind=job["kind"], progress=job["progress"], message=job["message"]) if job else None)
+
+    def _state(self):
+        self.notify(self.state())
+
+    def close(self):
+        import shutil
+        try:
+            self._halt()
+        except Busy:
+            pass
+        self._release(self.run)
+        shutil.rmtree(self.folder, ignore_errors=True)
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def encode(x, s, origin, extent, index, time_, spacing):
+    """
+        64 byte header (magic, count, frame, flags, time, scalar range, spacing,
+        origin, extent) followed by four uint16 per particle
+    """
+    lo, hi = float(s.min()), float(s.max())
+    head = np.zeros(16, np.uint32)
+    head[:4] = MAGIC, len(x), index, 0
+    head[4:14] = np.array([time_, lo, hi, spacing, *origin, *extent], np.float32).view(np.uint32)
+    q = np.empty((len(x), 4), "<u2")
+    q[:, :3] = np.clip((x - np.asarray(origin)) / np.asarray(extent), 0, 1) * 65535 + 0.5
+    q[:, 3] = (s - lo) / (hi - lo) * 65535 if hi > lo else 0
+    return head.tobytes() + q.tobytes()
+
+
+__all__ = ["Workspace", "Busy", "SceneError", "encode"]
