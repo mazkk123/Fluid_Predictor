@@ -91,7 +91,9 @@
     0.8
    ]
   },
-  "colliders": []
+  "colliders": [],
+  "script": "",
+  "script_on": false
  },
  {
   "version": 2,
@@ -234,7 +236,9 @@
     ],
     "frequency": 0.5
    }
-  ]
+  ],
+  "script": "",
+  "script_on": false
  },
  {
   "version": 2,
@@ -348,7 +352,9 @@
     1.4
    ]
   },
-  "colliders": []
+  "colliders": [],
+  "script": "",
+  "script_on": false
  },
  {
   "version": 2,
@@ -462,7 +468,9 @@
     0.8
    ]
   },
-  "colliders": []
+  "colliders": [],
+  "script": "",
+  "script_on": false
  },
  {
   "version": 2,
@@ -581,7 +589,9 @@
     ],
     "frequency": 0.7
    }
-  ]
+  ],
+  "script": "",
+  "script_on": false
  },
  {
   "version": 2,
@@ -700,7 +710,9 @@
     ],
     "frequency": 0.5
    }
-  ]
+  ],
+  "script": "",
+  "script_on": false
  },
  {
   "version": 2,
@@ -794,6 +806,8 @@
     1.6
    ]
   },
-  "colliders": []
+  "colliders": [],
+  "script": "",
+  "script_on": false
  }
 ]

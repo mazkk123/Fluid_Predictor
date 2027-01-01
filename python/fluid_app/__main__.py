@@ -11,7 +11,8 @@ from pathlib import Path
 
 def simulate(a):
     from .cache import FrameCache, Timeline
-    from .config import clean_scene, presets
+    from .config import clean_scene, disarmed, presets
+    from .scripting import Script
     from . import project
     from .engine import Simulation, pack_bounds
     from .exporters import Source, export_folder
@@ -26,8 +27,17 @@ def simulate(a):
     for k in ("particles", "frames", "solver"):
         if getattr(a, k):
             raw[k] = getattr(a, k)
+    if a.script:
+        raw.update(script=Path(a.script).read_text(), script_on=True)
+    elif a.run_script:
+        raw["script_on"] = True
     scene = clean_scene(raw)
+    if scene["script"] and not scene["script_on"] or scene["script_on"] and not (a.script or a.run_script):
+        print("This scene holds a script, which is skipped. Read it first, then add --run-script to use it")
+        scene = disarmed(scene)
     sim = Simulation(scene)
+    if scene["script_on"]:
+        sim.attach(Script(scene["script"], print))
     print(f"{scene['name']}: {sim.n:,} particles, {scene['solver']}, {scene['frames']} frames")
     cache, line = FrameCache(sim.n), None
     try:
@@ -71,12 +81,15 @@ def main():
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--lan", action="store_true", help="allow phones and tablets on the same network")
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser window")
+    parser.add_argument("--scripts", action="store_true", help="with --lan: let the other devices run Python scripts on this computer")
     sub = parser.add_subparsers(dest="command")
     run = sub.add_parser("simulate", help="simulate a scene and export it without an interface")
     run.add_argument("scene", help="preset name or path of a saved scene")
     run.add_argument("--particles", type=int)
     run.add_argument("--frames", type=int)
     run.add_argument("--solver", choices=SOLVERS)
+    run.add_argument("--script", metavar="FILE", help="Python file that steers the simulation")
+    run.add_argument("--run-script", action="store_true", help="run the script inside the scene file")
     run.add_argument("--forecast", type=int, metavar="N", help="train on the run, then let the AI add N more frames")
     run.add_argument("--export", nargs="+", choices=[*FORMATS, "aim"], default=["geo"],
                      help="aim is a whole project that the app can open")
@@ -87,12 +100,12 @@ def main():
     if a.command == "simulate":
         try:
             simulate(a)
-        except (SceneError, SimulationError, ValueError) as e:
+        except (SceneError, SimulationError, ValueError, OSError) as e:
             sys.exit(str(e))
     else:
         from .server import serve
         try:
-            serve(port=a.port, lan=a.lan, open_browser=not a.no_browser)
+            serve(port=a.port, lan=a.lan, open_browser=not a.no_browser, scripts=a.scripts)
         except OSError as e:
             sys.exit(f"Could not start on port {a.port}: {e.strerror or e}. Try --port {a.port + 1}")
 

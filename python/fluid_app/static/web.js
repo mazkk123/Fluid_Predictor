@@ -99,12 +99,24 @@ function build() {
       slider({ label: 'Light direction', value: look.sunTurn, min: -180, max: 180, step: 1, unit: '°', set: set('sunTurn') }), slider({ label: 'Light height', value: look.sunHeight, min: 10, max: 90, step: 1, unit: '°', set: set('sunHeight') }),
       slider({ label: 'Light strength', value: look.power, min: 0, max: 1.5, step: 0.05, set: set('power') }), slider({ label: 'Ambient light', value: look.ambient, min: 0, max: 1.2, step: 0.05, set: set('ambient') }),
       toggle({ label: 'Shadows', value: look.shadows, set: set('shadows') })),
+    downloads ? block('Picture and video', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: picture }, 'Save image'), canRecord() ? h('button', { class: 'plain', onclick: record }, recorder ? 'Stop recording' : 'Record video') : ''), ready ? h('button', { class: 'primary wide', style: 'margin-top:8px', onclick: () => offer(...ready) }, 'Save video') : '') : '',
     block('Settings file', h('p', { class: 'note' }, 'Settings from an .aim file work here and in the full app.'),
       h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: () => $('file').click() }, 'Import settings'), downloads ? h('button', { class: 'plain', onclick: save }, 'Save settings') : '')),
-    block('About', h('p', { class: 'note' }, 'This edition runs on your device with one solver. The full Python app adds AI forecasts, recorded playback, exports, mixed and heated fluids, and many more particles.')));
+    block('About', h('p', { class: 'note' }, 'This edition runs on your device with one solver. The full Python app adds AI forecasts, recorded playback, rendering up to 8K, Python scripts, exports, mixed and heated fluids, and many more particles.')));
   $('pages').scrollTop = keep;
 }
 function currentScene() { const phases = structuredClone(scene.phases ?? []); if (phases[0]) phases[0].viscosity = viscosityOf(fluid.thickness); return { ...scene, colliders: scene.colliders.map(({ R, ...c }) => c), phases, particles: fluid.particles, params: { ...scene.params, viscosity: 1, gravity: fluid.gravity, surface_tension: fluid.tension ? scene.params.surface_tension || 2 : 0 } }; }
+const offer = async (data, ending) => { try { await downloads.save({ filename: (scene.name.replace(/[^\w -]/g, '').trim() || 'fluid') + ending, data }); } catch (e) { if (e?.name !== 'AbortError') toast('The file was not saved', true); } };
+const picture = async () => offer(await view.image(), '.png');
+let recorder = null;
+const videoType = () => ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => window.MediaRecorder?.isTypeSupported(t)), canRecord = () => !!videoType() && !!$('view').captureStream;
+function record() {                        // what the screen shows, as it happens
+  if (recorder) return recorder.stop();
+  const type = videoType(), chunks = []; try { recorder = new MediaRecorder(view.canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: 12e6 }); } catch { return toast('This browser cannot record video', true); }
+  recorder.ondataavailable = e => e.data.size && chunks.push(e.data); recorder.onstop = () => { recorder = null; ready = [new Blob(chunks, { type }), type.includes('mp4') ? '.mp4' : '.webm']; notice(''); build(); toast('Recording ready. Press Save video'); };
+  ready = null; play(true); recorder.start(500); build(); toast('Recording');
+}
+let ready = null;                          // a finished recording, saved by a press because browsers ask for one
 async function save() {
   const { yaw, pitch, distance, target } = view.camera, { style, ...rest } = look;
   const data = writeSettings(currentScene(), { ...rest, style: style === 'Spheres' ? 'Spheres' : 'Surface', method: style === 'Clear' ? 'sdf' : 'cubes', camera: { yaw, pitch, distance, target, moved: !view.fitted } });

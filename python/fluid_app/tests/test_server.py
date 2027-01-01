@@ -129,3 +129,33 @@ async def test_lan_needs_the_key():
         assert r.status == 302
         cookie = {"Cookie": f"fluid_key={r.cookies['fluid_key'].value}"}
         assert (await c.get("/api/state", headers=cookie)).status == 200
+
+
+@pytest.mark.asyncio
+async def test_scripts_need_the_own_computer(client, monkeypatch):
+    s = scene(particles=300, frames=3, script="def frame(sim):\n    print(sim.frame)", script_on=True)
+    await post(client, "run", s)
+    assert (await settled(client))["run"]["log"] == ["1", "2"]
+    assert (await post(client, "script", dict(script="def step(")))["problem"].startswith("Script line 1")
+    monkeypatch.setattr("fluid_app.server._own_computer", lambda request: False)
+    assert "--scripts" in (await post(client, "run", s, 400))["error"]
+    await post(client, "continue", dict(frames=2, script=s["script"]), 400)
+    await post(client, "run", dict(s, script_on=False))
+    await settled(client)
+    assert (await (await client.get("/api/meta")).json())["scripts"] is False
+
+
+@pytest.mark.asyncio
+async def test_render(client):
+    from .test_rendering import png
+    job = (await post(client, "render", dict(format="png", count=2, fps=25, width=32, height=20, name="a/b")))["id"]
+    await post(client, "render", dict(format="png", count=2, fps=25, width=32, height=20), 409)
+    async with client.ws_connect("/ws") as ws:
+        for i in range(2):
+            assert (await client.post(f"/api/render/{job}/{i}", data=png(32, 20))).status == 200
+        async for m in ws:
+            if (m := m.json())["type"] == "job_done":
+                break
+    assert m["name"] == "ab frames.zip" and m["render"] == job and m["size"] > 100
+    assert (await client.post(f"/api/render/{job}/2", data=png(32, 20))).status == 404
+    await post(client, "render", dict(format="png", fps="x"), 400)
