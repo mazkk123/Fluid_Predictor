@@ -52,11 +52,18 @@ class Fluid:
         value = np.array(np.broadcast_to(np.asarray(value, float), have.shape))
         setattr(self._sim, name, value)
 
+    def _put_mix(self, value):
+        if not self._sim.mixing:
+            raise ValueError("switch on Fluids mix to change sim.mix")
+        self._put("alpha", value)
+
     x = property(lambda s: s._sim.x, lambda s, v: s._put("x", v), doc="positions in m, one row for each particle")
     v = property(lambda s: s._sim.v, lambda s, v: s._put("v", v), doc="velocities in m/s")
     T = property(lambda s: s._sim.T, lambda s, v: s._put("T", v), doc="temperatures in °C")
     ids = property(lambda s: s._sim.ids.copy(), doc="particle numbers, 0 to count - 1")
     fluid = property(lambda s: s._sim.kinds.copy(), doc="number of the fluid that each particle belongs to")
+    mix = property(lambda s: s._sim.alpha if s._sim.mixing else s._sim.alpha.copy(), lambda s, v: s._put_mix(v),
+                   doc="share of every fluid, one row for each particle. Can be changed when the fluids mix")
     density = property(lambda s: s._sim.delta / s._sim.ir, doc="kg/m³")
     pressure = property(lambda s: s._sim.pressure.copy(), doc="Pa")
     time = property(lambda s: s._sim.time, doc="seconds simulated")
@@ -117,6 +124,12 @@ class Script:
         for name, label in (("x", "x"), ("v", "v"), ("T", "T")):
             if not np.isfinite(getattr(sim, name)).all():
                 raise ScriptError(f"Script: after {hook}(), sim.{label} holds values that are not finite")
+        if sim.mixing:
+            if not np.isfinite(sim.alpha).all() or (sim.alpha < -1e-9).any() or (sim.alpha.sum(1) <= 1e-9).any():
+                raise ScriptError(f"Script: after {hook}(), sim.mix holds shares that are negative, empty or not finite")
+            np.maximum(sim.alpha, 0.0, out=sim.alpha)
+            sim.alpha /= sim.alpha.sum(1, keepdims=True)
+            sim._mix()
         for k, v in sim.p.items():
             if isinstance(v, bool) or not isinstance(v, (int, float, np.number)) or not math.isfinite(v):
                 raise ScriptError(f"Script: after {hook}(), sim.params[{k!r}] is not a number")

@@ -14,7 +14,7 @@ const cleanLook = raw => Object.fromEntries(Object.entries(LOOK).map(([k, d]) =>
 
 let scenes = [], scene, view, worker, playing = true, waiting = false, run = 0, drag = 'orbit', push = null, rate = 0, last = 0, time = 0, shown = 0, downloads = null, failed = false;
 let look = cleanLook(store.get('look', LOOK));
-const fluid = { particles: touch ? 5000 : 8000, gravity: -9.81, thickness: 0, tension: 0 };
+const fluid = { particles: touch ? 5000 : 8000, gravity: -9.81, thickness: [0], tension: 0, drift: 0.004, spreading: 0.0005 };
 
 function toast(text, bad) { const t = h('div', { class: 'toast' + (bad ? ' bad' : '') }, text); $('toasts').append(t); setTimeout(() => t.remove(), bad ? 6000 : 3500); }
 const notice = text => { $('notice').hidden = !text; $('notice').textContent = text || ''; };
@@ -29,22 +29,25 @@ function checkScene(raw) {                 // files come from anywhere
   out.tank = { type: shape(raw?.tank?.type, ['Cuboid', 'Sphere', 'Cylinder', 'Capsule']), position: vec(raw?.tank?.position, 50, [0, 0.75, 0]), size: sized(raw?.tank?.size, [2, 1.5, 0.8]) };
   out.bodies = list(raw?.bodies).map(b => ({ ...b, shape: shape(b.shape, SOLID), position: vec(b.position, 50, [0, 0.5, 0]), size: sized(b.size, [0.5, 0.5, 0.5]), velocity: vec(b.velocity, 20, [0, 0, 0]) }));
   out.colliders = list(raw?.colliders).map(c => ({ ...c, shape: shape(c.shape, SOLID), position: vec(c.position, 50, [0, 0, 0]), size: sized(c.size, [0.3, 0.3, 0.3]), rotation: vec(c.rotation, 360, [0, 0, 0]), sway: vec(c.sway, 10, [0, 0, 0]), frequency: num(c.frequency, 0, 10, 0) }));
+  const PALETTE = ['#338ced', '#f2a33a', '#3fb68b', '#d6336c', '#8b6fe8', '#c9a227'], phases = Array.isArray(raw?.phases) ? raw.phases.slice(0, 6).filter(q => q && typeof q === 'object') : [];
+  out.phases = (phases.length ? phases : [{}]).map((f, i) => ({ name: String(f.name ?? `Fluid ${i + 1}`).slice(0, 40), density: num(f.density, 50, 10000, 1000), viscosity: num(f.viscosity, 0, 500, 0.5), colour: /^#[0-9a-f]{6}$/i.test(f.colour) ? f.colour : PALETTE[i] }));
+  for (const b of out.bodies) b.phase = Math.round(num(b.phase, 0, out.phases.length - 1, 0)); out.mixing = raw?.mixing === true && raw?.solver !== 'FSISPH';
   if (!out.bodies.length) throw new Error('The scene has no fluid');
   return out;
 }
 function load(raw, angle) {
   scene = checkScene(raw); const p = scene.params;
-  fluid.gravity = num(p.gravity, -20, 20, -9.81); fluid.thickness = thicknessOf(num(p.viscosity, 0, 100, 1) * num(scene.phases?.[0]?.viscosity, 0, 1e4, 0.5)); fluid.tension = num(p.surface_tension, 0, 100, 0) > 0 ? 0.5 : 0;
-  if (fluid.tension) fluid.thickness = Math.max(fluid.thickness, 0.1);
-  view.fit(scene.tank, angle ?? [0.6, 0.35]); restart(); build();
+  fluid.gravity = num(p.gravity, -20, 20, -9.81); fluid.thickness = scene.phases.map(f => thicknessOf(num(p.viscosity, 0, 100, 1) * f.viscosity)); fluid.drift = num(p.drift, 0, 0.05, 0.004); fluid.spreading = num(p.diffusion, 0, 0.01, 0.0005); fluid.tension = num(p.surface_tension, 0, 100, 0) > 0 ? 0.5 : 0;
+  if (fluid.tension) fluid.thickness = fluid.thickness.map(t => Math.max(t, 0.1));
+  view.fit(scene.tank, angle ?? [0.6, 0.35]); applyLook(); restart(); build();
 }
-function restart() { run++; time = 0; rate = last = 0; waiting = true; failed = false; notice('Filling the tank…'); worker.postMessage({ type: 'start', run, scene: { tank: scene.tank, bodies: scene.bodies, colliders: scene.colliders }, particles: fluid.particles, style: look.style }); }
-const ask = type => { waiting = true; worker.postMessage({ type, run, options: { gravity: fluid.gravity, thickness: fluid.thickness, tension: fluid.tension }, style: look.style, push: type === 'step' ? push : null }); if (type === 'step') push = null; };
+function restart() { run++; time = 0; rate = last = 0; waiting = true; failed = false; notice('Filling the tank…'); worker.postMessage({ type: 'start', run, scene: { tank: scene.tank, bodies: scene.bodies, colliders: scene.colliders, mixing: scene.mixing, fluids: scene.phases }, particles: fluid.particles, style: look.style }); }
+const ask = type => { waiting = true; worker.postMessage({ type, run, options: { gravity: fluid.gravity, thickness: fluid.thickness, tension: fluid.tension, drift: fluid.drift, spreading: fluid.spreading }, style: look.style, push: type === 'step' ? push : null }); if (type === 'step') push = null; };
 let redraw = false;                        // the picture must be made again although nothing moved
 const refresh = () => { applyLook(); if (waiting) redraw = true; else if (!playing && !failed) ask('show'); };
 
 function applyLook() {
-  view.options.mode = look.style === 'Spheres' ? 'Spheres' : 'Surface'; view.options.range = [0, 3];
+  view.options.mode = look.style === 'Spheres' ? 'Spheres' : 'Surface'; view.options.range = [0, 3]; view.options.palette = scene?.phases.length > 1 || look.style !== 'Spheres' ? scene?.phases.map(f => f.colour) ?? null : null;
   view.options.light = { turn: look.sunTurn, height: look.sunHeight, power: look.power, ambient: look.ambient, shadows: look.shadows, ao: look.ao, material: look.material, clarity: look.clarity };
   view.dirty(); store.set('look', look);
 }
@@ -55,7 +58,7 @@ function receive({ data: m }) {
   const style = m.field ? 'Clear' : m.mesh ? 'Surface' : 'Spheres'; view.setFrame(m.cloud);
   if (style === look.style) { if (m.field) { if (playing) view.hurry(); view.setField(m.field); } else view.setMesh(m.mesh || null); }
   view.setScene({ tank: scene.tank, colliders: scene.colliders, time });
-  if (now - shown > 250 || !playing) { shown = now; const item = (k, v) => [h('dt', {}, k), h('dd', {}, v)]; $('hud').replaceChildren(...item('Particles', m.cloud.count.toLocaleString('en')), ...item('Time', time.toFixed(1) + ' s'), ...(playing && rate ? item('Frames', Math.round(rate) + '/s') : [])); }
+  if (now - shown > 250 || !playing) { shown = now; const item = (k, v) => [h('dt', {}, k), h('dd', {}, v)]; $('hud').replaceChildren(...item('Particles', m.cloud.count.toLocaleString('en')), ...item('Time', time.toFixed(1) + ' s'), ...(playing && rate ? item('Frames', Math.round(rate) + '/s') : []), ...(scene.phases.length > 1 ? scene.phases.map(f => h('dt', { class: 'fluid' }, h('span', { class: 'dot', style: `background:${f.colour}` }), f.name)) : [])); }
   if (redraw) { redraw = false; if (!playing) ask('show'); }
 }
 function tick() { requestAnimationFrame(tick); if (playing && !waiting && !document.hidden) ask('step'); }
@@ -87,11 +90,14 @@ const block = (title, ...children) => h('section', { class: 'block' }, h('h2', {
 function build() {
   const keep = $('pages').scrollTop, set = k => v => { look[k] = v; applyLook(); }, change = k => v => { fluid[k] = v; };
   $('pages').replaceChildren(
-    block('Scene', h('div', { class: 'presets' }, scenes.map(s => h('button', { class: 'preset', 'aria-pressed': String(s.name === scene.name), onclick: () => { playing = true; keys(); load(s); } }, h('b', {}, s.name))))),
+    block('Scene', h('div', { class: 'presets' }, scenes.map(s => h('button', { class: 'preset', 'aria-pressed': String(s.name === scene.name), onclick: () => { playing = true; keys(); if (s.name === 'Ink in water' && look.style === 'Surface') { look.style = 'Clear'; styles(); } load(s); } }, h('b', {}, s.name))))),
+    downloads ? block('Picture and video', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: picture }, 'Save image'), canRecord() ? h('button', { class: 'plain', onclick: record }, recorder ? 'Stop recording' : 'Record video') : '')) : '',
     block('Fluid',
       slider({ label: 'Particles', value: fluid.particles, min: 1000, max: MOST, step: 500, log: true, set: (v, live) => { if (!live && v !== fluid.particles) { fluid.particles = v; restart(); } } }),
       slider({ label: 'Gravity', value: fluid.gravity, min: -20, max: 20, step: 0.1, unit: 'm/s²', set: change('gravity') }),
-      slider({ label: 'Thickness', value: fluid.thickness, min: 0, max: 3, step: 0.05, set: change('thickness') }),
+      scene.phases.map((f, i) => slider({ label: scene.phases.length > 1 ? `Thickness of ${f.name}` : 'Thickness', value: fluid.thickness[i], min: 0, max: 3, step: 0.05, set: v => { fluid.thickness[i] = v; } })),
+      scene.phases.length > 1 ? [toggle({ label: 'Fluids mix', value: scene.mixing, set: v => { scene.mixing = v; restart(); build(); } }),
+        scene.mixing ? [slider({ label: 'Separation', value: fluid.drift, min: 0, max: 0.05, step: 0.0005, set: change('drift') }), slider({ label: 'Spreading', value: fluid.spreading, min: 0, max: 0.01, step: 0.0001, set: change('spreading') })] : ''] : '',
       slider({ label: 'Surface tension', value: fluid.tension, min: 0, max: 1, step: 0.05, set: change('tension') })),
     block('Light and material',
       select({ label: 'Material', value: look.material, options: MATERIALS, set: set('material') }),
@@ -99,13 +105,12 @@ function build() {
       slider({ label: 'Light direction', value: look.sunTurn, min: -180, max: 180, step: 1, unit: '°', set: set('sunTurn') }), slider({ label: 'Light height', value: look.sunHeight, min: 10, max: 90, step: 1, unit: '°', set: set('sunHeight') }),
       slider({ label: 'Light strength', value: look.power, min: 0, max: 1.5, step: 0.05, set: set('power') }), slider({ label: 'Ambient light', value: look.ambient, min: 0, max: 1.2, step: 0.05, set: set('ambient') }),
       toggle({ label: 'Shadows', value: look.shadows, set: set('shadows') })),
-    downloads ? block('Picture and video', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: picture }, 'Save image'), canRecord() ? h('button', { class: 'plain', onclick: record }, recorder ? 'Stop recording' : 'Record video') : ''), ready ? h('button', { class: 'primary wide', style: 'margin-top:8px', onclick: () => offer(...ready) }, 'Save video') : '') : '',
     block('Settings file', h('p', { class: 'note' }, 'Settings from an .aim file work here and in the full app.'),
       h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: () => $('file').click() }, 'Import settings'), downloads ? h('button', { class: 'plain', onclick: save }, 'Save settings') : '')),
-    block('About', h('p', { class: 'note' }, 'This edition runs on your device with one solver. The full Python app adds AI forecasts, recorded playback, rendering up to 8K, Python scripts, exports, mixed and heated fluids, and many more particles.')));
+    block('About', h('p', { class: 'note' }, 'This edition runs on your device with one solver. The full Python app adds AI forecasts, recorded playback, rendering up to 8K, Python scripts, exports, heated fluids, and many more particles.')));
   $('pages').scrollTop = keep;
 }
-function currentScene() { const phases = structuredClone(scene.phases ?? []); if (phases[0]) phases[0].viscosity = viscosityOf(fluid.thickness); return { ...scene, colliders: scene.colliders.map(({ R, ...c }) => c), phases, particles: fluid.particles, params: { ...scene.params, viscosity: 1, gravity: fluid.gravity, surface_tension: fluid.tension ? scene.params.surface_tension || 2 : 0 } }; }
+function currentScene() { const phases = scene.phases.map((f, i) => ({ ...f, viscosity: viscosityOf(fluid.thickness[i]) })); return { ...scene, colliders: scene.colliders.map(({ R, ...c }) => c), phases, particles: fluid.particles, params: { ...scene.params, viscosity: 1, drift: fluid.drift, diffusion: fluid.spreading, gravity: fluid.gravity, surface_tension: fluid.tension ? scene.params.surface_tension || 2 : 0 } }; }
 const offer = async (data, ending) => { try { await downloads.save({ filename: (scene.name.replace(/[^\w -]/g, '').trim() || 'fluid') + ending, data }); } catch (e) { if (e?.name !== 'AbortError') toast('The file was not saved', true); } };
 const picture = async () => offer(await view.image(), '.png');
 let recorder = null;
@@ -113,8 +118,16 @@ const videoType = () => ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].fin
 function record() {                        // what the screen shows, as it happens
   if (recorder) return recorder.stop();
   const type = videoType(), chunks = []; try { recorder = new MediaRecorder(view.canvas.captureStream(30), { mimeType: type, videoBitsPerSecond: 12e6 }); } catch { return toast('This browser cannot record video', true); }
-  recorder.ondataavailable = e => e.data.size && chunks.push(e.data); recorder.onstop = () => { recorder = null; ready = [new Blob(chunks, { type }), type.includes('mp4') ? '.mp4' : '.webm']; notice(''); build(); toast('Recording ready. Press Save video'); };
-  ready = null; play(true); recorder.start(500); build(); toast('Recording');
+  recorder.ondataavailable = e => e.data.size && chunks.push(e.data); recorder.onstop = () => { recorder = null; ready = [new Blob(chunks, { type }), type.includes('mp4') ? '.mp4' : '.webm']; build(); recordKey(); };
+  ready = null; if (!playing) play(true); began = Date.now(); recorder.start(500); build(); recordKey();
+}
+let began = 0, recordTimer;
+function recordKey() {                     // over the picture, so that it can be reached while the settings are closed
+  const box = $('record'); clearInterval(recordTimer); box.hidden = !downloads || !canRecord(); if (box.hidden) return;
+  if (ready && !recorder) { const [data, ending] = ready, url = URL.createObjectURL(data), v = h('video', { src: url, controls: true, loop: true, muted: true, 'aria-label': 'The recording' }); v.playsInline = true; v.autoplay = true;
+    const close = () => { URL.revokeObjectURL(url); ready = null; recordKey(); }; box.replaceChildren(v, h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: close }, 'Discard'), h('button', { class: 'primary', onclick: () => offer(data, ending) }, 'Save video'))); return; }
+  const clock = h('span', {}), show = () => { const s = Math.floor((Date.now() - began) / 1000); clock.textContent = `Stop ${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  box.replaceChildren(h('button', { class: 'plain' + (recorder ? ' on' : ''), 'aria-label': recorder ? 'Stop recording' : 'Record video', onclick: record }, h('i', {}), recorder ? clock : 'Record')); if (recorder) { show(); recordTimer = setInterval(show, 500); }
 }
 let ready = null;                          // a finished recording, saved by a press because browsers ask for one
 async function save() {
@@ -127,7 +140,7 @@ async function open(file) {
     const raw = await readProject(file), l = raw.look ?? {}, c = l.camera; look = cleanLook({ ...l, style: l.style === 'Surface' ? l.method === 'sdf' ? 'Clear' : 'Surface' : 'Spheres' });
     fluid.particles = Math.round(num(raw.scene?.particles, 1000, touch ? 8000 : 12000, fluid.particles)); playing = true; keys(); applyLook(); styles();
     load(raw.scene, Number.isFinite(c?.yaw) && Number.isFinite(c?.pitch) && Math.abs(c.pitch) < 1.56 ? [c.yaw, c.pitch] : null);
-    const more = new Set(scene.bodies.map(b => b.phase)).size > 1 || scene.thermal; toast(more ? 'Settings imported. This edition treats everything as one fluid without heat' : 'Settings imported');
+    toast(scene.thermal ? 'Settings imported. This edition leaves out the heat' : 'Settings imported');
   } catch (e) { toast(e.message, true); }
 }
 const styles = () => radio($('style'), [['Spheres', 'Particles'], ['Surface', 'Surface'], ['Clear', 'Clear water']], look.style, v => { look.style = v; refresh(); build(); });
@@ -144,6 +157,6 @@ async function begin() {
   $('file').onchange = () => { const f = $('file').files[0]; $('file').value = ''; if (f) open(f); };
   addEventListener('keydown', e => { if (e.key === ' ' && !e.target.closest('button, input, select')) { e.preventDefault(); play(); } });
   styles(); keys(); applyLook(); load(scenes[0]); tick();
-  try { downloads = await window.claude?.use?.('downloads') ?? null; } catch { downloads = null; } if (downloads) build();
+  try { downloads = await window.claude?.use?.('downloads') ?? null; } catch { downloads = null; } if (downloads) { build(); recordKey(); }
 }
 begin().catch(e => { notice(e.message); });

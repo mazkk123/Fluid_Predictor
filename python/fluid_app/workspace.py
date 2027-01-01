@@ -17,7 +17,7 @@ from .cache import FrameCache, Timeline
 from .config import MAX_FRAMES, SceneError, check_runnable, clean_scene, default_scene
 from .engine import Simulation, SimulationError, pack_bounds, seed_particles
 from .scripting import Script
-from .meshing import BAND, METHODS, surface, volume
+from .meshing import BAND, METHODS, surface, volume, tint
 
 log = logging.getLogger("fluid_app")
 MAGIC = 0x464C5531
@@ -62,6 +62,10 @@ class Run:
         if not forecast:
             raise KeyError("There is no forecast for this run")
         return forecast["line"]
+
+    def look(self, cache):
+        """ the colours of the fluids, see exporters.Source """
+        return exporters.Source(cache, self.spacing, self.scene["fps"], [p["colour"] for p in self.scene["phases"]])
 
     def drop_forecast(self):
         old, self.forecast = self.forecast, None
@@ -184,8 +188,10 @@ class Workspace:
                 self._script(run, sim)
                 run.spacing = sim.spacing
                 run.origin, run.extent = pack_bounds(run.scene)
-                run.cache = FrameCache(sim.n)
-                run.cache.append(sim.snapshot(), 0.0, sim.stats)
+                first = sim.snapshot()
+                cache = FrameCache(sim.n, first)
+                cache.append(first, 0.0, sim.stats)
+                run.cache = cache
                 run.sim = sim
             elif run.code and not run.script:
                 self._script(run, run.sim)
@@ -245,12 +251,13 @@ class Workspace:
         else:
             s = c.scalar(index, by)
         x = c.get(index, "position")
+        colour = exporters.to_bytes(run.look(c).colour(index)) if by == "phase" and "fraction1" in c.attributes else None
         if predicted and guess is not None and guess["value"].shape[1] == 3 and self.report["attribute"] == "position":
             x = guess["value"]
         pick = run.thinned(limit)
         if pick is not None:
-            x, s = x[pick], s[pick]
-        return encode(x, s, run.origin, run.extent, index, c.times[index], run.spacing)
+            x, s, colour = x[pick], s[pick], colour if colour is None else colour[pick]
+        return encode(x, s, run.origin, run.extent, index, c.times[index], run.spacing, colour)
 
     def mesh(self, run_id, index, detail, source="simulation", method="cubes", smooth=1):
         """ the fluid surface: a mesh, or for method "sdf" the distance field itself """
@@ -265,12 +272,15 @@ class Workspace:
             x, shape = c.get(index, "position"), dict(run.shape(c.times[index]), smooth=smooth)
             if sum(map(len, meshes.values())) > 300e6:
                 meshes.clear()
+            paint = tint(x, run.look(c).colour(index), run.spacing) if len(run.scene["phases"]) > 1 and "phase" in c.attributes else None
             if method == "sdf":
-                meshes[key] = encode_volume(*volume(x, run.spacing, detail, limit=VOLUME_CELLS, side=250, **shape), index)
+                meshes[key] = encode_volume(*volume(x, run.spacing, detail, limit=VOLUME_CELLS, side=250, **shape), index, paint)
             else:
                 v, n, f, open_ = surface(x, run.spacing, detail, method, True, **shape)
                 head = np.array([MAGIC, len(v), len(f), index], np.uint32).tobytes()
                 meshes[key] = head + np.hstack([v, n, open_[:, None]]).astype("<f4").tobytes() + f.astype("<u4").tobytes()
+                if paint:
+                    meshes[key] += encode_tint(*paint)
         return meshes[key]
 
     # ------------------------------------------------------------------- JOBS -------------------------------------------------------------------
@@ -541,27 +551,42 @@ class _Cancelled(Exception):
     pass
 
 
-def encode_volume(d, lo, cell, index):
-    """ 64 byte header, then half floats: distance in cells, x running fastest """
+def encode_tint(rgb, lo, step):
+    """ 32 byte header (size, corner, cell size), then a grid of RGBA colours, x running fastest """
+    head = np.zeros(8, np.uint32)
+    head[:3] = rgb.shape[:3]
+    head[3:7] = np.array([*lo, step], np.float32).view(np.uint32)
+    return head.tobytes() + exporters.to_bytes(rgb.reshape(-1, 3, order="F")).tobytes()
+
+
+def encode_volume(d, lo, cell, index, paint=None):
+    """
+        64 byte header, then half floats: distance in cells, x running fastest.
+        Different fluids add their colours
+    """
     head = np.zeros(16, np.uint32)
     head[:5] = MAGIC, *d.shape, index
     head[5:9] = np.array([*lo, cell], np.float32).view(np.uint32)
-    return head.tobytes() + np.clip(d / cell, -BAND, BAND).ravel(order="F").astype("<f2").tobytes()
+    body = np.clip(d / cell, -BAND, BAND).ravel(order="F").astype("<f2").tobytes()
+    if paint:
+        body += bytes(-len(body) % 4) + encode_tint(*paint)
+    return head.tobytes() + body
 
 
-def encode(x, s, origin, extent, index, time_, spacing):
+def encode(x, s, origin, extent, index, time_, spacing, colour=None):
     """
         64 byte header (magic, count, frame, flags, time, scalar range, spacing,
-        origin, extent) followed by four uint16 per particle
+        origin, extent) followed by four uint16 per particle. Flag 1: then
+        comes an RGBA colour per particle
     """
     lo, hi = float(s.min()), float(s.max())
     head = np.zeros(16, np.uint32)
-    head[:4] = MAGIC, len(x), index, 0
+    head[:4] = MAGIC, len(x), index, colour is not None
     head[4:14] = np.array([time_, lo, hi, spacing, *origin, *extent], np.float32).view(np.uint32)
     q = np.empty((len(x), 4), "<u2")
     q[:, :3] = np.clip((x - np.asarray(origin)) / np.asarray(extent), 0, 1) * 65535 + 0.5
     q[:, 3] = (s - lo) / (hi - lo) * 65535 if hi > lo else 0
-    return head.tobytes() + q.tobytes()
+    return head.tobytes() + q.tobytes() + (b"" if colour is None else colour.tobytes())
 
 
 __all__ = ["Workspace", "Busy", "SceneError", "encode"]

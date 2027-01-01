@@ -397,3 +397,34 @@ def surface(x, spacing, detail=1.0, method="cubes", occlusion=False, **options):
         if occlusion:
             return verts, normals, faces, _occlusion(d, lo, cell, verts, normals, 4 * spacing)
     return verts, normals, faces
+
+
+def tint(x, rgb, spacing):
+    """ colours of the particles spread over a coarse grid: (colours, corner, cell size) """
+    lo, hi = x.min(0) - 3 * spacing, x.max(0) + 3 * spacing
+    step = max(1.5 * spacing, float((hi - lo).max()) / 160)
+    shape = tuple(np.ceil((hi - lo) / step).astype(int) + 2)
+    cell = np.ravel_multi_index(np.round((x - lo) / step).astype(np.int64).T, shape)
+    grid = np.stack([np.bincount(cell, w, minlength=int(np.prod(shape))) for w in (*np.asarray(rgb, float).T, None)], -1).reshape(*shape, 4)
+    near = grid
+    for _ in range(2):                          # one pass keeps borders crisp, the second reaches the surface
+        for axis in range(3):
+            padded = np.pad(near, [(1, 1) if a == axis else (0, 0) for a in range(4)])
+            cut = lambda a, b: padded[tuple(slice(a, b) if k == axis else slice(None) for k in range(4))]
+            near = 0.25 * cut(0, -2) + 0.5 * cut(1, -1) + 0.25 * cut(2, None)
+        grid = grid + 0.02 * near
+    full = grid[..., 3:]
+    return np.where(full > 1e-9, grid[..., :3] / np.maximum(full, 1e-9), np.mean(rgb, 0)).astype(np.float32), lo, step
+
+
+def tint_at(points, rgb, lo, step):
+    """ colours at any points, interpolated """
+    size = np.array(rgb.shape[:3])
+    q = np.clip((points - lo) / step, 0, size - 1.001)
+    i = q.astype(np.int64)
+    f = q - i
+    out = np.zeros((len(points), 3))
+    for c in np.ndindex(2, 2, 2):
+        w = np.prod(np.where(c, f, 1 - f), 1)
+        out += w[:, None] * rgb[i[:, 0] + c[0], i[:, 1] + c[1], i[:, 2] + c[2]]
+    return out

@@ -29,6 +29,8 @@ const MODEL_HELP = { Linear: 'Linear regression on each particle\'s neighbourhoo
 let download = null, warming = false, opening = false;
 const LABELS = { speed: ['Speed', 'm/s'], density: ['Mass density', 'kg/m³'], pressure: ['Pressure', 'Pa'], temperature: ['Temperature', '°C'], vorticity: ['Vorticity', '1/s'], phase: ['Fluid', ''], height: ['Height', 'm'], solid: ['Solid colour', ''], error: ['Prediction error', ''] };
 
+const labelOf = by => { const k = /^fraction(\d)$/.exec(by)?.[1]; return k ? [`Share of ${viewed().phases[k - 1]?.name || 'fluid ' + k}`, ''] : LABELS[by] || [by, '']; };
+
 // ------------------------------------------------------------------ server
 
 async function api(path, body, raw) {
@@ -134,7 +136,7 @@ function paint(v) {
   if (v.mesh) view.setMesh(v.mesh); else if (v.field) { if (playing) view.hurry(); view.setField(v.field); } else view.setFrame(v.cloud);
   applyLook(); drawScene(); updateHud();
 }
-function range() { const by = colourBy(); if (by === 'phase') return [0, Math.max(phases().length - 1, 1)]; if (!look.auto && by !== 'error') return [look.lo, look.hi]; const r = (cast() || run)?.ranges[by] || [0, 1]; return r[1] > r[0] ? r : [r[0], r[0] + 1]; }
+function range() { const by = colourBy(); if (by === 'phase') return [0, Math.max(phases().length - 1, 1)]; if (by.startsWith('fraction')) return [0, 1]; if (!look.auto && by !== 'error') return [look.lo, look.hi]; const r = (cast() || run)?.ranges[by] || [0, 1]; return r[1] > r[0] ? r : [r[0], r[0] + 1]; }
 function applyLook() {
   const by = mode === 'setup' ? 'phase' : colourBy(), o = view.options, many = phases();
   o.mode = mode === 'setup' ? 'Spheres' : look.style; o.size = look.size; o.ramp = look.ramp; o.range = mode === 'setup' ? [0, Math.max(many.length - 1, 1)] : range();
@@ -276,7 +278,7 @@ function updateHud() {
 }
 function updateLegend() {
   const el = $('legend'), by = colourBy(); if (mode === 'setup' || !run?.frames || by === 'solid' || look.style === 'Surface') { el.hidden = true; return; }
-  el.hidden = false; const [name, label] = LABELS[by] || [by, ''], unit = by !== 'error' ? label : mode === 'ai' || report?.attribute === 'position' ? 'm' : report.attribute === 'velocity' ? 'm/s' : LABELS[report.attribute][1];
+  el.hidden = false; const [name, label] = labelOf(by), unit = by !== 'error' ? label : mode === 'ai' || report?.attribute === 'position' ? 'm' : report.attribute === 'velocity' ? 'm/s' : LABELS[report.attribute][1];
   if (by === 'phase') { el.replaceChildren(...run.scene.phases.map(p => h('div', { class: 'key' }, h('span', { class: 'dot', style: `background:${p.colour}` }), p.name))); return; }
   const [a, b] = range(); el.replaceChildren(h('div', {}, name, unit && ` (${unit})`), h('div', { class: 'ramp', style: `background:linear-gradient(90deg, ${stopsOf(look.ramp, view.dark).join()})` }), h('div', { class: 'ends' }, h('span', {}, compact(a)), h('span', {}, compact((a + b) / 2)), h('span', {}, compact(b))));
 }
@@ -364,12 +366,12 @@ const pages = {
         h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: () => choose('.py,.txt', false, ([f]) => attempt(async () => { const code = await f.text(); if (code.length > meta.max_script) throw new Error('That script is too long'); change(s => { s.script = code; s.script_on = false; }, false, true); toast('Script loaded and switched off. Read it, then switch it on'); })) }, 'Open script'),
           h('button', { class: 'plain', disabled: !scene.script.trim(), onclick: () => saveBlob(new Blob([scene.script], { type: 'text/x-python' }), (scene.name.replace(/[^\w -]+/g, '').trim() || 'scene') + '.py') }, 'Save script'))),
       !!run?.log?.length && block('Printed', h('pre', { class: 'code', id: 'printed', tabindex: '0' }, run.log.join('\n'))),
-      block('What a script can use', h('dl', { class: 'terms' }, [['start(sim)', 'Called once before the first frame'], ['step(sim, dt)', 'Called before every solver step of dt seconds'], ['frame(sim)', 'Called after every frame'], ['sim.x, sim.v', 'Positions and velocities, one row per particle'], ['sim.T', 'Temperatures. Needs heat switched on to spread'], ['sim.ids', 'Particle numbers. Rows change order, these do not'], ['sim.density, sim.pressure, sim.fluid', 'Read only'], ['sim.params', 'Solver settings, such as sim.params["gravity"]'], ['sim.time, sim.frame, sim.count, sim.spacing, sim.tank', 'Read only'], ['sim.data', 'A dict to remember things between calls'], ['np, math, print', 'Ready to use. Other modules can be imported']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]))),
+      block('What a script can use', h('dl', { class: 'terms' }, [['start(sim)', 'Called once before the first frame'], ['step(sim, dt)', 'Called before every solver step of dt seconds'], ['frame(sim)', 'Called after every frame'], ['sim.x, sim.v', 'Positions and velocities, one row per particle'], ['sim.T', 'Temperatures. Needs heat switched on to spread'], ['sim.ids', 'Particle numbers. Rows change order, these do not'], ['sim.mix', 'Share of each fluid, one column per fluid. Can be set when fluids mix'], ['sim.density, sim.pressure, sim.fluid', 'Read only'], ['sim.params', 'Solver settings, such as sim.params["gravity"]'], ['sim.time, sim.frame, sim.count, sim.spacing, sim.tank', 'Read only'], ['sim.data', 'A dict to remember things between calls'], ['np, math, print', 'Ready to use. Other modules can be imported']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]))),
     ];
   },
   scene() {
     return [
-      block('Presets', h('div', { class: 'presets' }, meta.presets.map(p => h('button', { class: 'preset', type: 'button', onclick: () => { replaceScene({ ...clone(p.scene), script: scene.script, script_on: scene.script_on }); toast(`${p.name} loaded. Undo brings your scene back`); } }, h('b', {}, p.name), h('span', {}, p.blurb))))),
+      block('Presets', h('div', { class: 'presets' }, meta.presets.map(p => h('button', { class: 'preset', type: 'button', onclick: () => { replaceScene({ ...clone(p.scene), script: scene.script, script_on: scene.script_on }); if (p.scene.phases.length > 1) look.by = 'phase'; else if (look.by === 'phase' || look.by.startsWith('fraction')) look.by = 'speed'; store.set('look', look); applyLook(); render(); toast(`${p.name} loaded. Undo brings your scene back`); } }, h('b', {}, p.name), h('span', {}, p.blurb))))),
       block('Resolution',
         slider({ label: 'Particles', value: scene.particles, min: 100, max: meta.max_particles, step: 100, log: true, help: 'The fluid keeps its size. More particles are smaller, so detail and run time both grow.', set: (v, live) => { set('particles')(v, live); updateSize(); } }),
         slider({ label: 'Frames', value: scene.frames, min: 1, max: meta.max_frames, step: 1, log: true, set: (v, live) => { set('frames')(v, live); updateSize(); } }),
@@ -393,9 +395,11 @@ const pages = {
   physics() {
     const explicit = meta.explicit.includes(scene.solver);
     return [
-      block('Solver', select({ label: 'Method', value: scene.solver, options: Object.keys(meta.solvers), set: set('solver', true) }), h('p', { class: 'note' }, meta.solvers[scene.solver]), group('Solver')),
+      block('Solver', select({ label: 'Method', value: scene.solver, options: Object.keys(meta.solvers), set: v => change(s => { s.solver = v; if (v === 'MultiSPH') s.mixing = true; }, false, true) }), h('p', { class: 'note' }, meta.solvers[scene.solver]), group('Solver')),
       block(['Fluids', small('plus', 'Add fluid', () => change(s => { const i = s.phases.length; s.phases.push({ name: `Fluid ${i + 1}`, density: 1000, viscosity: 0.5, colour: meta.phase_colours[i] }); }, false, true), scene.phases.length >= meta.max_phases)],
-        scene.phases.length > 1 && !['MultiSPH', 'FSISPH'].includes(scene.solver) && h('p', { class: 'note' }, 'MultiSPH mixes fluids and FSISPH keeps them apart. Other solvers treat them as unmixable.'),
+        scene.phases.length > 1 && (scene.solver === 'FSISPH' ? h('p', { class: 'note' }, 'FSISPH keeps fluids apart. Choose another solver to let them mix.')
+          : scene.solver === 'MultiSPH' ? h('p', { class: 'note' }, 'MultiSPH lets fluids mix.') : toggle({ label: 'Fluids mix', value: scene.mixing, set: set('mixing', true), help: 'Every particle then holds a share of each fluid, such as ink in water. Off keeps them apart, such as oil and water.' })),
+        scene.phases.length > 1 && scene.mixing && scene.solver !== 'FSISPH' && group('Mixing'),
         scene.phases.map((p, i) => h('div', { class: 'item' }, h('div', { class: 'content', style: 'padding-top:8px' },
           h('div', { class: 'row' }, h('input', { value: p.name, maxLength: 40, 'aria-label': 'Fluid name', onchange: e => change(() => { p.name = e.target.value || `Fluid ${i + 1}`; }) }), h('div', { class: 'num' }, h('input', { type: 'color', value: p.colour, 'aria-label': `Colour of ${p.name}`, onchange: e => { change(() => { p.colour = e.target.value; }); applyLook(); } }),
             scene.phases.length > 1 && small('bin', `Delete ${p.name}`, () => change(s => { s.phases.splice(i, 1); for (const b of s.bodies) if (b.phase >= i) b.phase = Math.max(b.phase - 1, 0); }, false, true)))),
@@ -407,7 +411,7 @@ const pages = {
       block('Heat', toggle({ label: 'Thermal diffusion', value: scene.thermal, set: set('thermal', true), help: 'Heat flows between particles and drives convection.' }), group('Heat')),
       block('Neighbourhood', select({ label: 'Neighbour search', value: scene.search, options: meta.searches.map(s => [s, s === 'Neighbour' ? 'Brute force' : s]), set: set('search', true), help: scene.search === 'Neighbour' ? `Checks every pair. Limited to ${meta.max_brute.toLocaleString('en')} particles.` : null }),
         select({ label: 'Smoothing kernel', value: scene.kernel, options: explicit ? meta.kernels : meta.kernels.filter(k => !k.startsWith('Poly6') || scene.kernel === k), set: set('kernel') }), toggle({ label: 'Kernel gradient correction', value: scene.kgc, set: set('kgc'), help: 'More accurate vorticity near the surface.' })),
-      h('button', { class: 'plain wide', style: 'margin-top:20px', onclick: () => { change(s => { const d = clone(meta.default); for (const k of ['solver', 'params', 'kernel', 'kgc', 'adaptive', 'thermal', 'search', 'integrator']) s[k] = d[k]; }, false, true); toast('Physics reset to defaults'); } }, 'Reset physics to defaults'),
+      h('button', { class: 'plain wide', style: 'margin-top:20px', onclick: () => { change(s => { const d = clone(meta.default); for (const k of ['solver', 'params', 'kernel', 'kgc', 'adaptive', 'thermal', 'search', 'integrator', 'mixing']) s[k] = d[k]; }, false, true); toast('Physics reset to defaults'); } }, 'Reset physics to defaults'),
     ];
   },
   look() {
@@ -418,10 +422,10 @@ const pages = {
         look.style === 'Surface' ? [select({ label: 'Method', value: look.method, options: [...Object.entries(meta.methods), ['sdf', 'Distance field']], set: save('method', true, true), help: { cubes: 'Classic triangle mesh of the fluid surface.', nets: 'Triangle mesh with more even triangles.', sdf: 'Ray marches a signed distance field. The only method with see-through water. Heavier on phones.' }[look.method] }),
           slider({ label: 'Smoothing', value: look.smooth, min: 0, max: 4, step: 1, set: (v, live) => { if (!live) save('smooth', false, true)(v); } }), select({ label: 'Detail', value: look.detail, options: [['low', 'Low'], ['normal', 'Normal'], ['high', 'High']], set: save('detail', false, true) })]
           : slider({ label: 'Particle size', value: look.size, min: 0.3, max: 2, step: 0.05, unit: '×', set: save('size') })),
-      look.style !== 'Surface' && block('Colour', select({ label: 'Colour by', value: look.by, options: by.map(k => [k, LABELS[k][0]]), set: save('by', true, true) }),
+      look.style !== 'Surface' && block('Colour', select({ label: 'Colour by', value: look.by, options: by.map(k => [k, labelOf(k)[0]]), set: save('by', true, true) }),
         !['solid', 'phase'].includes(look.by) && [select({ label: 'Colour map', value: look.ramp, options: ['Blue', 'Viridis', 'Inferno', 'Blue to red'], set: save('ramp') }),
           look.by !== 'error' && toggle({ label: 'Automatic range', value: look.auto, set: v => { if (!v) [look.lo, look.hi] = range(); save('auto', true)(v); } }),
-          !look.auto && look.by !== 'error' && h('div', { class: 'row' }, h('span', {}, `Range (${LABELS[look.by][1] || '–'})`), h('div', { class: 'num' }, numberInput({ value: look.lo, min: -1e9, max: 1e9, label: 'Range minimum', set: save('lo') }), numberInput({ value: look.hi, min: -1e9, max: 1e9, label: 'Range maximum', set: save('hi') })))]),
+          !look.auto && look.by !== 'error' && !look.by.startsWith('fraction') && h('div', { class: 'row' }, h('span', {}, `Range (${labelOf(look.by)[1] || '–'})`), h('div', { class: 'num' }, numberInput({ value: look.lo, min: -1e9, max: 1e9, label: 'Range minimum', set: save('lo') }), numberInput({ value: look.hi, min: -1e9, max: 1e9, label: 'Range maximum', set: save('hi') })))]),
       look.style !== 'Surface' && block('Performance', slider({ label: 'Particles drawn', value: look.limit, min: 5000, max: meta.max_particles, step: 1000, log: true, help: 'Draws a random sample when a run has more. Simulation and export always use every particle.', set: (v, live) => { if (!live) save('limit', false, true)(v); } })),
       look.style !== 'Dots' && block('Light and material',
         select({ label: 'Material', value: look.material, options: LOOK_CHOICES.material, set: save('material', true) }),
@@ -516,11 +520,15 @@ function forecastBlocks() {
 let charts = [], lossChart = null, castChart = null, chartTimer;
 const CHARTS = [['Energy', 'J', [['Kinetic', 'kinetic', '--s1'], ['Potential', 'potential', '--s2']]], ['Fastest particle', 'm/s', [['Speed', 'max_speed', '--s1']]], ['Mean compression', '%', [['Compression', 'compression', '--s1']]], ['Compute time per frame', 's', [['Time', 'seconds', '--s1']]]];
 const rowsOf = () => stats.filter(Boolean);
-function buildCharts() { const r = rowsOf(); return CHARTS.map(([title, unit, q]) => ({ keys: q.map(k => k[1]), el: lineChart({ title, unit, x: r.map(s => s.frame), xLabel: v => `frame ${v}`, marker: frame, pick: seek, series: q.map(([name, key, c]) => ({ name, colour: `var(${c})`, values: r.map(s => s[key] || 0) })) }) })); }
-function chartsSoon() { if (tab !== 'analyse' || chartTimer) return; chartTimer = setTimeout(() => { chartTimer = 0; if (tab !== 'analyse') return; if (!charts.length) { if (stats.length > 1) render(); return; } const r = rowsOf(); for (const c of charts) c.el.update(r.map(s => s.frame), c.keys.map(k => r.map(s => s[k] || 0)), frame); }, 400); }
+function chartList() {
+  const many = run.scene.phases; if (many.length < 2 || !('mixed' in (stats.at(-1) || {}))) return CHARTS;
+  return [...CHARTS, ['Mean height of each fluid', 'm', many.map((p, i) => [p.name, `level${i + 1}`, p.colour])], ...(run.attributes.includes('fraction1') ? [['How well mixed', '%', [['Mixed', 'mixed', '--s1', 100]]]] : [])];
+}
+function buildCharts() { const r = rowsOf(); return chartList().map(([title, unit, q]) => ({ keys: q.map(k => [k[1], k[3] || 1]), el: lineChart({ title, unit, x: r.map(s => s.frame), xLabel: v => `frame ${v}`, marker: frame, pick: seek, series: q.map(([name, key, c, by = 1]) => ({ name, colour: c.startsWith('#') ? c : `var(${c})`, values: r.map(s => (s[key] || 0) * by) })) }) })); }
+function chartsSoon() { if (tab !== 'analyse' || chartTimer) return; chartTimer = setTimeout(() => { chartTimer = 0; if (tab !== 'analyse') return; if (!charts.length) { if (stats.length > 1) render(); return; } const r = rowsOf(); for (const c of charts) c.el.update(r.map(s => s.frame), c.keys.map(([k, by]) => r.map(s => (s[k] || 0) * by)), frame); }, 400); }
 let tableOpen = false;
 function tableView() {
-  const cols = [['frame', 'Frame'], ['time', 'Time s'], ['steps', 'Steps'], ['iterations', 'Iterations'], ['kinetic', 'Kinetic J'], ['potential', 'Potential J'], ['max_speed', 'Max m/s'], ['compression', 'Compression %'], ['neighbours', 'Neighbours'], ['seconds', 'Compute s']], r = rowsOf();
+  const cols = [['frame', 'Frame'], ['time', 'Time s'], ['steps', 'Steps'], ['iterations', 'Iterations'], ['kinetic', 'Kinetic J'], ['potential', 'Potential J'], ['max_speed', 'Max m/s'], ['compression', 'Compression %'], ['neighbours', 'Neighbours'], ['seconds', 'Compute s'], ...run.scene.phases.flatMap((p, i) => `level${i + 1}` in (stats.at(-1) || {}) ? [[`level${i + 1}`, `Height of ${p.name} m`]] : []), ...('mixed' in (stats.at(-1) || {}) ? [['mixed', 'Mixed 0–1']] : [])], r = rowsOf();
   return [h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: () => { tableOpen = !tableOpen; render(); } }, tableOpen ? 'Hide table' : 'Show table'), h('button', { class: 'plain', onclick: () => saveBlob(new Blob([[cols.map(c => c[0]).join(), ...r.map(s => cols.map(c => s[c[0]] ?? '').join())].join('\n')], { type: 'text/csv' }), 'diagnostics.csv') }, 'Save CSV')),
     tableOpen && h('div', { class: 'scroll', style: 'margin-top:8px', tabIndex: 0 }, h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col' }, c[1])))), h('tbody', {}, r.map(s => h('tr', {}, cols.map(c => h('td', {}, c[0] === 'frame' ? s.frame : compact(s[c[0]] ?? 0))))))))];
 }

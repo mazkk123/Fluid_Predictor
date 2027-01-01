@@ -10,7 +10,7 @@ import math
 
 SOLVERS = {
     "SPH": "Smoothed particle hydrodynamics with a linear equation of state. Simple and springy.",
-    "MultiSPH": "Mixture model: phases carry volume fractions that drift, separate and diffuse.",
+    "MultiSPH": "Weakly compressible SPH for fluids that mix. Every particle holds a share of each fluid.",
     "IISPH": "Implicit incompressible SPH. One relaxed Jacobi pressure solve per step.",
     "WCSPH": "Weakly compressible SPH with the stiff Tait equation of state. Small steps.",
     "PCSPH": "Predictive-corrective SPH. Repeatedly predicts density and corrects pressure.",
@@ -81,9 +81,9 @@ PARAM_SPECS = [
     _p("stiffness_n", "Tait exponent", "Solver", 7, 1, 7, 0.5, "", "", ["WCSPH", "MultiSPH"]),
     _p("alpha", "Artificial viscosity", "Solver", 0.04, 0, 0.5, 0.005, "",
        "Damps acoustic noise in the explicit solvers.", ["SPH", "WCSPH", "MultiSPH", "FSISPH"]),
-    _p("drift", "Phase drift", "Solver", 0.004, 0, 0.05, 0.0005, "s",
-       "How quickly heavy and light phases separate.", ["MultiSPH"]),
-    _p("diffusion", "Phase diffusion", "Solver", 0.0005, 0, 0.01, 0.0001, "m²/s", "How quickly phases mix.", ["MultiSPH"]),
+    _p("drift", "Separation", "Mixing", 0.004, 0, 0.05, 0.0005, "s",
+       "How quickly heavy and light fluids separate.", needs="mixing"),
+    _p("diffusion", "Spreading", "Mixing", 0.0005, 0, 0.01, 0.0001, "m²/s", "How quickly fluids spread into each other.", needs="mixing"),
     _p("slip", "Interface slip", "Solver", 1.0, 0, 1, 0.01, "",
        "1 lets different materials slide freely, 0 sticks them together.", ["FSISPH"]),
     _p("density_diffusion", "Density diffusion", "Solver", 0.1, 0, 0.3, 0.01, "", "", ["FSISPH"]),
@@ -121,7 +121,7 @@ def default_scene():
     return dict(
         version=2, name="Dam break", solver="DFSPH", particles=20000, frames=150, fps=50,
         distribution="Uniform", seed=1, search="Compact Hashing", integrator="Euler Cromer",
-        kernel="Cubic Spline", kgc=False, adaptive=True, thermal=False,
+        kernel="Cubic Spline", kgc=False, adaptive=True, thermal=False, mixing=False,
         params={p["key"]: p["default"] for p in PARAM_SPECS},
         phases=[phase()],
         bodies=[body(position=(-0.6, 0.5, 0), size=(0.8, 1.0, 0.8))],
@@ -157,11 +157,17 @@ def presets():
                 tank=dict(type="Cuboid", position=[0, 0.5, 0], size=[0.8, 1.0, 0.8]),
                 bodies=[body("Box", (0, 0.15, 0), (0.8, 0.3, 0.8), phase=0),
                         body("Box", (0, 0.45, 0), (0.8, 0.3, 0.8), phase=1)]),
-        _preset("Mixing phases", "Three miscible fluids drift apart as they slosh.", solver="MultiSPH", particles=12000,
+        _preset("Mixing phases", "Three miscible fluids drift apart as they slosh.", solver="MultiSPH", particles=12000, mixing=True,
                 phases=[phase("Heavy", 1500, 1.0, P[0]), phase("Medium", 1000, 0.5, P[1]), phase("Light", 600, 0.5, P[2])],
                 bodies=[body("Box", (-0.7, 0.4, 0), (0.6, 0.8, 0.8), phase=0),
                         body("Box", (0, 0.2, 0), (0.6, 0.4, 0.8), phase=1),
                         body("Box", (0.7, 0.3, 0), (0.6, 0.6, 0.8), phase=2)]),
+        _preset("Ink in water", "A drop of ink clouds the water. Try Surface with Distance field.", particles=20000, frames=200, mixing=True,
+                params=dict(diffusion=0.0001, drift=0.001),
+                phases=[phase("Water", 1000, 0.5, "#a9d8f5"), phase("Ink", 1120, 0.5, "#b0125e")],
+                tank=dict(type="Cuboid", position=[0, 0.5, 0], size=[0.8, 1.0, 0.8]),
+                bodies=[body("Box", (0, 0.3, 0), (0.8, 0.6, 0.8), phase=0),
+                        body("Sphere", (0, 0.76, 0), (0.28, 0.28, 0.28), (0, -1.5, 0), phase=1)]),
         _preset("Heated tank", "Warm fluid rises from a hot floor.", solver="DFSPH", particles=12000, thermal=True, frames=300,
                 params=dict(thermal_expansion=0.02, thermal_diffusivity=0.004),
                 tank=dict(type="Cuboid", position=[0, 0.4, 0], size=[1.2, 0.8, 0.4]),
@@ -252,8 +258,9 @@ def clean_scene(raw):
     s["search"] = _choice(raw.get("search"), SEARCHES, d["search"], "neighbour search")
     s["integrator"] = _choice(raw.get("integrator"), INTEGRATORS, d["integrator"], "time integrator")
     s["kernel"] = _choice(raw.get("kernel"), KERNELS, d["kernel"], "kernel")
-    for flag in ("kgc", "adaptive", "thermal"):
+    for flag in ("kgc", "adaptive", "thermal", "mixing"):
         s[flag] = bool(raw.get(flag, d[flag]))
+    s["mixing"] |= s["solver"] == "MultiSPH"            # mixing is what that solver is for
 
     params = raw.get("params") or {}
     if not isinstance(params, dict):

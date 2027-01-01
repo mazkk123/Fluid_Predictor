@@ -79,7 +79,8 @@ def _numbers(raw, keys):
     return out
 
 
-STATS = ("frame", "time", "steps", "iterations", "seconds", "max_speed", "kinetic", "potential", "compression", "neighbours")
+STATS = ("frame", "time", "steps", "iterations", "seconds", "max_speed", "kinetic", "potential", "compression", "neighbours", "mixed",
+         *(f"level{k + 1}" for k in range(6)))
 
 
 def _read(z, name, limit):

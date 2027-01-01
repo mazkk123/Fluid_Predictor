@@ -41,6 +41,16 @@ encrypted, so use a network you trust.
 | Predict | AI forecast, and a one-frame test of the same kinds of model |
 | Export | Houdini, PLY, VTK, USD, XYZ, CSV, JSON, text, NumPy, OBJ and STL meshes, distance field, image, video, and import. Projects (`.aim`) |
 
+### Several fluids
+A scene holds up to six fluids, each with its own density, viscosity and colour
+(Physics > Fluids). "Fluids mix" gives every particle a share of each fluid:
+heavy fluids sink through light ones ("Separation") and all spread into each
+other ("Spreading"), while the amount of every fluid stays the same. It works
+with every solver except FSISPH, which keeps fluids apart. Colours blend in all
+views, renders and OBJ files. The shares are exported as `fraction1`,
+`fraction2` and so on, and Analyse charts the mean height of each fluid and how
+well they are mixed. Presets to try: Ink in water, Mixing phases, Oil and water.
+
 ### Surface, light and shading
 The surface is a signed distance field built from the particles and cut by the
 tank and colliders. Pick how it is shown under View > Surface:
@@ -69,8 +79,9 @@ unrelated files, such as CT scans, which cannot be opened.
 ### Browser edition
 `python/fluid_app/static/web.html` is a smaller edition that needs no Python: a
 solver in JavaScript (`sim.js`) runs on the phone or computer that opens it. It
-has the viewer, lighting, the single-fluid scenes and `.aim` settings, but no AI
-forecast, recording or export. To host it, put `web.html` (as `index.html`),
+has the viewer, lighting, several fluids that can mix and `.aim` settings, but
+no heat, AI forecast or data export. Recording a video or saving a picture works
+when it is opened as a Claude artifact. To host it, put `web.html` (as `index.html`),
 `app.css`, `web.js`, `view.js`, `ui.js`, `aim.js`, `sim.js` and `scenes.json` in
 one folder of any static web host.
 
@@ -107,7 +118,7 @@ def frame(sim):          # after every frame
     print(sim.frame, sim.x[:, 1].max())
 ```
 
-`sim.x`, `sim.v` and `sim.T` can be changed, `sim.ids` tells which particle a
+`sim.x`, `sim.v`, `sim.T` and, when fluids mix, `sim.mix` can be changed, `sim.ids` tells which particle a
 row holds, and `sim.data` is a dict that lasts for the run. The panel has
 examples and the full list. An error names the line and stops the run.
 
