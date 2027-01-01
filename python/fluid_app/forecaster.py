@@ -16,7 +16,7 @@ import numpy as np
 
 from . import boundaries as bd
 from . import operators as op
-from .cache import FrameCache
+from .cache import FrameCache, FRACTIONS, fractions
 from .engine import COMPUTE_LOCK
 from .kernels import CUBIC, W, lattice_volume, wall_tables
 from .neighbours import find_neighbours
@@ -170,10 +170,11 @@ def forecast(cache, spacing, scene, kind="Recmoid", epochs=40, beyond=False, fra
             return None
     x, u = _motion(cache, start, world.dt)
     still, drift = x.copy(), u.copy()
-    out = FrameCache(cache.count, ("position", "velocity", "density", "temperature", "phase"))
-    kept = {a: cache.get(start, a) if a in cache.attributes else np.zeros(cache.count) for a in ("temperature", "phase")}
+    out = FrameCache(cache.count, ("position", "velocity", "density", "temperature", "phase", *(a for a in FRACTIONS if a in cache.attributes)))
+    kept = {a: cache.get(start, a) if a in cache.attributes else np.zeros(cache.count) for a in out.attributes[3:]}
     rest = np.array([p["density"] for p in scene["phases"]])
-    rho = rest[np.clip(np.round(kept["phase"]).astype(int), 0, len(rest) - 1)]
+    mix = fractions(cache, start)
+    rho = rest[np.clip(np.round(kept["phase"]).astype(int), 0, len(rest) - 1)] if mix is None else mix @ rest[:mix.shape[1]]
     g = scene["params"]["gravity"] * (1 - scene["params"]["buoyancy"])
     rows, spent, widest = [], 0.0, 0.0
     try:

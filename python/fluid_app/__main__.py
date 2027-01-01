@@ -39,9 +39,10 @@ def simulate(a):
     if scene["script_on"]:
         sim.attach(Script(scene["script"], print))
     print(f"{scene['name']}: {sim.n:,} particles, {scene['solver']}, {scene['frames']} frames")
-    cache, line = FrameCache(sim.n), None
+    first = sim.snapshot()
+    cache, line = FrameCache(sim.n, first), None
     try:
-        cache.append(sim.snapshot(), 0.0, sim.stats)
+        cache.append(first, 0.0, sim.stats)
         for i in range(1, scene["frames"]):
             sim.advance_frame()
             cache.append(sim.snapshot(), sim.time, sim.stats)

@@ -155,7 +155,8 @@ class Simulation:
             self.T[:] = self.p["initial_temperature"]
         self.rho = np.array([f["density"] for f in phases], float)
         self.visc = np.array([f["viscosity"] for f in phases], float) * self.p["viscosity"]
-        self.alpha = np.eye(len(phases))[self.kinds]
+        self.alpha = np.eye(len(phases))[self.kinds]        # volume fraction of every fluid
+        self.mixing = scene["mixing"] and len(phases) > 1 and self.solver != "FSISPH"
         self._mix()
         self.tt, self.tc, self.ts = bd.pack_tank(scene["tank"])
 
@@ -267,6 +268,8 @@ class Simulation:
         if self.scene["thermal"]:
             a[:, 1] -= p["gravity"] * p["thermal_expansion"] * (self.T - p["initial_temperature"])
             rate = max(rate, self._heat_rate)
+        if self.mixing:
+            rate = max(rate, self._mix_rate)
         if p["vorticity"] > 0:
             a += op.confinement(self._curl(self.v), self.off, self.nb, self.G, self.V, self.h, p["vorticity"])
         self.rate_limit = rate
@@ -275,7 +278,15 @@ class Simulation:
     def _curl(self, v):
         return op.curl(v, self.off, self.nb, self.x, self.G, self.V, self.scene["kgc"])
 
-    _heat_rate = 0.0
+    _heat_rate = _mix_rate = 0.0
+
+    def _blend(self, accel, dt):
+        """ let the fluids drift apart and into each other. accel is how the particles really move """
+        rel = -accel
+        rel[:, 1] += self.p["gravity"]
+        self.alpha, self._mix_rate = op.mixture(self.alpha, rel, self.rho, self.off, self.nb, self.x, self.G, self.V, self.h,
+                                                self.p["drift"], self.p["diffusion"], dt, 0.1 * self.spacing / dt)
+        self._mix()
 
     def _heat(self, dt):
         """ conduction between particles, from the floor and to the air """
@@ -374,12 +385,8 @@ class Simulation:
             self.accel = self._evaluate()
             self.v += dt * self.accel
             self.x += dt * self.v
-        if self.solver == "MultiSPH" and len(self.rho) > 1:
-            rel = -self.accel
-            rel[:, 1] += self.p["gravity"]
-            self.alpha = op.mixture(self.alpha, rel, self.rho, self.off, self.nb, self.x, self.G, self.V, self.h,
-                                    self.p["drift"], self.p["diffusion"], dt, 0.1 * self.spacing / dt)
-            self._mix()
+        if self.mixing:
+            self._blend(self.accel, dt)
         self._finish(dt)
 
     def _contain(self):
@@ -401,6 +408,7 @@ class Simulation:
 
     def _implicit_step(self, dt):
         p = self.p
+        before = self.v.copy() if self.mixing else None
         # rotation is measured before anything dissipates it
         self._find()
         self.delta = op.density(self.off, self.nb, self.Wp, self.V, self.w0, self.lam)
@@ -444,6 +452,8 @@ class Simulation:
             size = np.sqrt((dv ** 2).sum(1))
             cap = 0.1 * np.sqrt((self.v ** 2).sum(1))
             self.v += p["alpha_vorticity"] * dv * np.minimum(1.0, cap / np.maximum(size, 1e-12))[:, None]
+        if self.mixing:
+            self._blend((self.v - before) / dt, dt)
         self.x += dt * self.v
         self.iterations.append(used)
         self._finish(dt)
@@ -490,6 +500,7 @@ class Simulation:
     def _pbf_step(self, dt):
         p = self.p
         start = self.x.copy()
+        before = self.v.copy() if self.mixing else None
         self._find()
         self.delta = op.density(self.off, self.nb, self.Wp, self.V, self.w0, self.lam)
         slack = (1.0 - RELEASE) * np.maximum(self.delta - 1.0, 0.0)
@@ -508,6 +519,8 @@ class Simulation:
         self.v = (self.x - start) / dt
         self.pressure = total / (dt * dt)
         self.Wp, self.G = op.pairs(self.x, self.off, self.nb, self.h, self.kind)
+        if self.mixing:
+            self._blend((self.v - before) / dt, dt)
         self.iterations.append(p["pbf_iterations"])
         self._finish(dt)
 
@@ -546,8 +559,16 @@ class Simulation:
         speed2 = (self.v ** 2).sum(1)
         m = self.V / self.ir
         floor = self.tc[1] - self.ts[1] / 2
+        fluids = {}
+        if len(self.rho) > 1:
+            share = self.alpha.mean(0)
+            most = float((share * (1 - share)).sum())
+            # 0 while every particle holds one fluid, 1 when all hold the same mixture
+            fluids["mixed"] = float((self.alpha * (1 - self.alpha)).sum(1).mean()) / most if most > 1e-9 else 1.0
+            height = self.alpha.T @ (self.x[:, 1] - floor) / np.maximum(self.alpha.sum(0), 1e-12)
+            fluids.update({f"level{k + 1}": float(v) for k, v in enumerate(height)})
         return dict(
-            frame=self.frame, time=round(self.time, 6), steps=steps,
+            **fluids, frame=self.frame, time=round(self.time, 6), steps=steps,
             iterations=round(float(np.mean(self.iterations)), 2) if self.iterations else 0,
             seconds=round(seconds, 4),
             max_speed=float(math.sqrt(speed2.max())),
@@ -563,9 +584,10 @@ class Simulation:
         o[self.ids] = np.arange(self.n)
         with COMPUTE_LOCK:
             w = op.curl(self.v, self.off, self.nb, self.x, self.G, self.V, False) if len(self.off) == self.n + 1 else self.v * 0
-        blend = self.alpha @ np.arange(self.alpha.shape[1]) if self.solver == "MultiSPH" else self.kinds
+        main = self.alpha.argmax(1) if self.mixing else self.kinds
+        fractions = {f"fraction{k + 1}": self.alpha[o, k].astype(np.float32) for k in range(len(self.rho))} if self.mixing else {}
         f = np.float32
         return dict(position=self.x[o].astype(f), velocity=self.v[o].astype(f),
                     density=(self.delta / self.ir)[o].astype(f), pressure=self.pressure[o].astype(f),
                     temperature=self.T[o].astype(f), vorticity=np.sqrt((w ** 2).sum(1))[o].astype(f),
-                    phase=np.asarray(blend)[o].astype(f))
+                    phase=main[o].astype(f), **fractions)

@@ -11,16 +11,19 @@ import numpy as np
 # column layout of a stored frame
 LAYOUT = dict(position=(0, 3), velocity=(3, 6), density=(6, 7), pressure=(7, 8),
               temperature=(8, 9), vorticity=(9, 10), phase=(10, 11))
-WIDTH = 11
-SCALARS = ("speed", "density", "pressure", "temperature", "vorticity", "phase", "height")
+# volume fractions of up to six mixing fluids
+FRACTIONS = tuple(f"fraction{k + 1}" for k in range(6))
+LAYOUT.update({a: (11 + k, 12 + k) for k, a in enumerate(FRACTIONS)})
+SCALARS = ("speed", "density", "pressure", "temperature", "vorticity", "phase", "height") + FRACTIONS
 
 
 class FrameCache:
     """ frames of one run. Every frame holds the same particles in the same order """
 
-    def __init__(self, count, attributes=tuple(LAYOUT)):
+    def __init__(self, count, attributes):
         self.count = count
         self.attributes = [a for a in LAYOUT if a in attributes]
+        self.width = max(LAYOUT[a][1] for a in self.attributes)
         self.folder = Path(tempfile.mkdtemp(prefix="fluid-frames-"))
         self.times = []
         self.stats = []
@@ -32,7 +35,7 @@ class FrameCache:
         return len(self.times)
 
     def append(self, data, time, stats=None):
-        block = np.zeros((self.count, WIDTH), np.float32)
+        block = np.zeros((self.count, self.width), np.float32)
         for name in self.attributes:
             a, b = LAYOUT[name]
             block[:, a:b] = np.asarray(data[name], np.float32).reshape(self.count, b - a)
@@ -84,6 +87,12 @@ class FrameCache:
 
     def close(self):
         shutil.rmtree(self.folder, ignore_errors=True)
+
+
+def fractions(cache, index):
+    """ volume fraction of each fluid per particle, or None for fluids that do not mix """
+    names = [a for a in FRACTIONS if a in cache.attributes]
+    return np.column_stack([cache.get(index, a) for a in names]) if names else None
 
 
 class Timeline:

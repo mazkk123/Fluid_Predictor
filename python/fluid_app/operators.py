@@ -410,11 +410,37 @@ def interface_terms(v, delta, x, off, nb, G, V, h, ir, kinds, cs, damp):
     return dd, a
 
 
+@njit(cache=True, inline="always")
+def _spread(x, G, V, h, sigma, i, j, k):
+    """ diffusive exchange rate of a pair """
+    d0, d1, d2 = x[i, 0] - x[j, 0], x[i, 1] - x[j, 1], x[i, 2] - x[j, 2]
+    return -2.0 * sigma * V * (d0 * G[k, 0] + d1 * G[k, 1] + d2 * G[k, 2]) / (d0 * d0 + d1 * d1 + d2 * d2 + 0.01 * h * h)
+
+
+@njit(cache=True, inline="always")
+def _exchange(alpha, drift, G, V, i, j, k, spread, out):
+    """
+        volume of every fluid that leaves i for j per unit time. What the drift
+        carries one way comes back as the mixture found there, so that particles
+        keep their volume. Swapping i and j gives exactly the opposite
+    """
+    K, net = alpha.shape[1], 0.0
+    for p in range(K):
+        # G points from i to j. Upwinded: each side sends what it holds
+        ui = drift[i, p, 0] * G[k, 0] + drift[i, p, 1] * G[k, 1] + drift[i, p, 2] * G[k, 2]
+        uj = drift[j, p, 0] * G[k, 0] + drift[j, p, 1] * G[k, 1] + drift[j, p, 2] * G[k, 2]
+        out[p] = V * (max(ui, 0.0) * alpha[i, p] + min(uj, 0.0) * alpha[j, p])
+        net += out[p]
+    for p in range(K):
+        out[p] += spread * (alpha[i, p] - alpha[j, p]) - net * (alpha[j, p] if net > 0 else alpha[i, p])
+
+
 @njit(**J)
 def mixture(alpha, a_rel, rho, off, nb, x, G, V, h, tau, sigma, dt, vmax):
     """
         advance volume fractions of the mixture model. Drift velocity follows
-        gravity (heavy phases sink through light ones) plus Brownian diffusion
+        gravity (heavy fluids sink through light ones) plus Brownian diffusion.
+        Conserves the volume of every fluid. also returns the largest diffusion rate
     """
     n, K = alpha.shape
     drift = np.zeros((n, K, 3))
@@ -435,23 +461,30 @@ def mixture(alpha, a_rel, rho, off, nb, x, G, V, h, tau, sigma, dt, vmax):
             if m > vmax:
                 for c in range(3):
                     drift[i, p, c] *= vmax / m
+    # the share of its exchange that a particle can afford without running out of a fluid
+    afford = np.ones(n)
+    rate = 0.0
+    for i in prange(n):
+        flux, leaving, q = np.empty(K), np.zeros(K), 0.0
+        for k in range(off[i], off[i + 1]):
+            spread = _spread(x, G, V, h, sigma, i, nb[k], k)
+            q += spread
+            _exchange(alpha, drift, G, V, i, nb[k], k, spread, flux)
+            for p in range(K):
+                leaving[p] += max(flux[p], 0.0)
+        for p in range(K):
+            if dt * leaving[p] > alpha[i, p]:
+                afford[i] = min(afford[i], alpha[i, p] / (dt * leaving[p]))
+        rate = max(rate, q)
     out = np.empty((n, K))
     for i in prange(n):
-        total = 0.0
+        flux, total = np.empty(K), np.zeros(K)
+        for k in range(off[i], off[i + 1]):
+            j = nb[k]
+            _exchange(alpha, drift, G, V, i, j, k, _spread(x, G, V, h, sigma, i, j, k), flux)
+            share = min(afford[i], afford[j])
+            for p in range(K):
+                total[p] += share * flux[p]
         for p in range(K):
-            s = 0.0
-            for k in range(off[i], off[i + 1]):
-                j = nb[k]
-                d0, d1, d2 = x[i, 0] - x[j, 0], x[i, 1] - x[j, 1], x[i, 2] - x[j, 2]
-                xg = d0 * G[k, 0] + d1 * G[k, 1] + d2 * G[k, 2]
-                # upwinded pair flux: equal and opposite for i and j
-                ui = drift[i, p, 0] * G[k, 0] + drift[i, p, 1] * G[k, 1] + drift[i, p, 2] * G[k, 2]
-                uj = drift[j, p, 0] * G[k, 0] + drift[j, p, 1] * G[k, 1] + drift[j, p, 2] * G[k, 2]
-                # G points from i to j, so positive ui leaves i and negative uj leaves j
-                s -= V * (max(ui, 0.0) * alpha[i, p] * (1 - alpha[j, p]) + min(uj, 0.0) * alpha[j, p] * (1 - alpha[i, p]))
-                s += 2.0 * sigma * V * (alpha[i, p] - alpha[j, p]) * xg / (d0 * d0 + d1 * d1 + d2 * d2 + 0.01 * h * h)
-            out[i, p] = max(alpha[i, p] + dt * s, 0.0)
-            total += out[i, p]
-        for p in range(K):
-            out[i, p] /= max(total, 1e-12)
-    return out
+            out[i, p] = max(alpha[i, p] - dt * total[p], 0.0)
+    return out, rate

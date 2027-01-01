@@ -15,8 +15,9 @@ def scene(preset=0, particles=800, frames=20, **more):
 
 def simulate(s, frames=None):
     sim = Simulation(s)
-    cache = FrameCache(sim.n)
-    cache.append(sim.snapshot(), 0.0, sim.stats)
+    first = sim.snapshot()
+    cache = FrameCache(sim.n, first)
+    cache.append(first, 0.0, sim.stats)
     for _ in range((frames or s["frames"]) - 1):
         sim.advance_frame()
         cache.append(sim.snapshot(), sim.time, sim.stats)

@@ -8,7 +8,8 @@ import zipfile
 
 import numpy as np
 
-from .meshing import surface, volume
+from .cache import FRACTIONS, fractions
+from .meshing import surface, volume, tint, tint_at
 
 FORMATS = {
     "geo": dict(label="Houdini", ext="geo", note="Classic ASCII point cloud with colour, size, velocity and id"),
@@ -40,6 +41,13 @@ def _rows(fmt, table):
     return "".join(out)
 
 
+def to_bytes(colour):
+    """ RGB from 0 to 1 as RGBA bytes """
+    out = np.full((len(colour), 4), 255, np.uint8)
+    out[:, :3] = np.round(np.clip(colour, 0, 1) * 255)
+    return out
+
+
 class Source:
     """ everything an exporter needs to know about a run """
 
@@ -52,6 +60,9 @@ class Source:
         """ fluid colour per particle, blended for mixtures """
         if "phase" not in self.cache.attributes:
             return np.repeat(self.colours[:1], self.cache.count, 0)
+        mix = fractions(self.cache, i)
+        if mix is not None and mix.shape[1] <= len(self.colours):
+            return np.clip(mix @ self.colours[:mix.shape[1]], 0, 1)
         p = np.clip(self.cache.get(i, "phase"), 0, len(self.colours) - 1)
         a = np.floor(p).astype(int)
         b = np.minimum(a + 1, len(self.colours) - 1)
@@ -65,7 +76,7 @@ class Source:
         return dict(smooth=smooth, tank=self.scene["tank"], colliders=self.scene["colliders"], time=self.cache.times[i])
 
     def extras(self):
-        return [a for a in ("density", "pressure", "temperature", "vorticity", "phase") if a in self.cache.attributes]
+        return [a for a in ("density", "pressure", "temperature", "vorticity", "phase") + FRACTIONS if a in self.cache.attributes]
 
     def columns(self, i):
         """ (names, table) of every stored attribute """
@@ -164,9 +175,14 @@ def _npz(s, i):
 
 
 def _obj(s, i, detail=1.0, method="cubes", smooth=1):
-    v, n, f = surface(s.cache.get(i, "position"), s.spacing, detail, method, **s.shape(i, smooth))
+    x = s.cache.get(i, "position")
+    v, n, f = surface(x, s.spacing, detail, method, **s.shape(i, smooth))
     f = f + 1
-    return ("# fluid surface\n" + _rows("v %.6g %.6g %.6g\n", v) + _rows("vn %.4f %.4f %.4f\n", n)
+    if len(s.colours) > 1:          # colours after the position, which most programs read
+        points = _rows("v %.6g %.6g %.6g %.3f %.3f %.3f\n", np.hstack([v, tint_at(v, *tint(x, s.colour(i), s.spacing))]))
+    else:
+        points = _rows("v %.6g %.6g %.6g\n", v)
+    return ("# fluid surface\n" + points + _rows("vn %.4f %.4f %.4f\n", n)
             + _rows("f %d//%d %d//%d %d//%d\n", np.repeat(f, 2, axis=1))).encode()
 
 

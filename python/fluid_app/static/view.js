@@ -29,10 +29,11 @@ vec3 lit(vec3 base, vec3 n, vec3 v, float open, float ao, int m) {
   return mix(body * mix(vec3(.62, .74, .86), vec3(1.), .5 + .5 * n.y) + base * .05 * power, sky(r) * (.3 + .7 * ao), .07 + .8 * f) + .8 * power * open * pow(shine, 160.);
 }`;
 const POINT_VS = `${HEAD}
-layout(location=0) in vec4 a;
+layout(location=0) in vec4 a; layout(location=1) in vec3 own;
 uniform mat4 view, proj; uniform vec3 origin, extent; uniform vec2 source, range; uniform float radius, scale;
-out float t; out float depth; out vec3 centre;
+out float t; out float depth; out vec3 centre, paint;
 void main() {
+  paint = own;
   centre = origin + a.xyz * extent; vec4 p = view * vec4(centre, 1.);
   gl_Position = proj * p;
   gl_PointSize = max(radius * scale / max(-p.z, 1e-3), 1.5);
@@ -40,10 +41,10 @@ void main() {
   depth = -p.z;
 }`;
 const POINT_FS = `${HEAD}${LIGHT}
-in float t; in float depth; in vec3 centre; uniform mat4 view; uniform float radius; uniform sampler2D ramp; uniform vec3 back; uniform vec2 fog; uniform bool ball; out vec4 o;
+in float t; in float depth; in vec3 centre, paint; uniform bool painted; uniform mat4 view; uniform float radius; uniform sampler2D ramp; uniform vec3 back; uniform vec2 fog; uniform bool ball; out vec4 o;
 void main() {
   vec2 q = gl_PointCoord * 2. - 1.; float r = dot(q, q); if (r > 1.) discard;
-  vec3 c = texture(ramp, vec2(t * .99609375 + .001953125, .5)).rgb;
+  vec3 c = painted ? paint : texture(ramp, vec2(t * .99609375 + .001953125, .5)).rgb;
   if (ball) {
     vec3 n = vec3(q.x, -q.y, sqrt(1. - r)) * mat3(view), p = centre + n * radius;
     c = lit(c, n, normalize(eye - p), mapped(p, n), 1., max(material, 1));
@@ -53,13 +54,18 @@ void main() {
 const MESH_VS = `${HEAD}
 layout(location=0) in vec3 p; layout(location=1) in vec3 n; layout(location=2) in float open; uniform mat4 view, proj; out vec3 N, P; out float A;
 void main() { P = p; N = n; A = open; gl_Position = proj * view * vec4(p, 1.); }`;
-const MESH_FS = `${HEAD}${LIGHT}
+// colours of several fluids, on a coarse grid
+const TINT = `
+precision highp sampler3D;
+uniform sampler3D tint; uniform vec3 tintLo; uniform float tintCell; uniform bool tinted;
+vec3 tone(vec3 p, vec3 plain) { return tinted ? texture(tint, ((p - tintLo) / tintCell + .5) / vec3(textureSize(tint, 0))).rgb : plain; }`;
+const MESH_FS = `${HEAD}${LIGHT}${TINT}
 in vec3 N, P; in float A; uniform vec4 colour; uniform bool fluid; uniform float ao; out vec4 o;
 void main() {
   vec3 n = normalize(N), v = normalize(eye - P);
   if (!fluid) { if (dot(n, v) < 0.) discard; o = vec4(lit(colour.rgb, n, v, 1., 1., 2), colour.a); return; }
   if (dot(n, v) < 0.) n = normalize(n - 1.02 * dot(n, v) * v);
-  o = vec4(lit(colour.rgb, n, v, mapped(P, n), mix(1., A, ao), material), colour.a);
+  o = vec4(lit(tone(P, colour.rgb), n, v, mapped(P, n), mix(1., A, ao), material), colour.a);
 }`;
 // depth as seen from the sun
 const CAST_POINT_VS = `${HEAD}
@@ -93,7 +99,7 @@ void main() {
 }`;
 const RAY_VS = `${HEAD}
 out vec2 q; void main() { q = vec2(gl_VertexID == 1 ? 3. : -1., gl_VertexID == 2 ? 3. : -1.); gl_Position = vec4(q, 0., 1.); }`;
-const RAY_FS = `${HEAD}${LIGHT}${FIELD}
+const RAY_FS = `${HEAD}${LIGHT}${FIELD}${TINT}
 in vec2 q; uniform vec3 right, up, back, paper, ink; uniform vec4 lens; uniform vec2 zed; uniform vec4 colour; uniform float ao, clarity, floorY, grid, reach; uniform bool night; uniform vec4 disc;
 uniform int solids; uniform vec4 solidAt[8]; uniform vec3 solidSize[8]; uniform mat3 solidTurn[8]; out vec4 o;
 float shape(int i, vec3 p) {
@@ -138,13 +144,14 @@ void main() {
   if (dot(n, ray) > 0.) n = normalize(n - 1.02 * dot(n, ray) * ray);
   float shut = 0., w = 1.; for (int i = 1; i <= 5; i++) { float k = float(i) * .8 * cell; shut += w * max(k - dist(p + n * k), 0.); w *= .7; }
   float open = sunlight(p + n * cell), dark = mix(1., clamp(1. - .3 * shut / cell, 0., 1.), ao);
-  vec3 c = lit(colour.rgb, n, -ray, open, dark, material);
+  vec3 dye = tone(p, colour.rgb), c = lit(dye, n, -ray, open, dark, material);
   if (material == 0 && clarity > 0.) {
     // bend into the water, measure how much of it the ray crosses, then look at what is behind
-    vec3 r = refract(ray, n, .75), h = p - n * cell * .5, scene = behind(h, r); float thick = 0., k;
-    for (float t = 0.; t < seen; t += k) { vec3 g = h + r * t; if (any(lessThan(g, lo)) || any(greaterThan(g, top))) break; float d = dist(g); k = max(abs(d) * .95, .5 * cell); thick += k * smoothstep(.5, -.5, d / cell); }
+    vec3 r = refract(ray, n, .75), h = p - n * cell * .5, scene = behind(h, r), sum = dye * 1e-4; float thick = 0., k;
+    for (float t = 0.; t < seen; t += k) { vec3 g = h + r * t; if (any(lessThan(g, lo)) || any(greaterThan(g, top))) break; float d = dist(g); k = max(abs(d) * .95, .5 * cell); d = k * smoothstep(.5, -.5, d / cell); thick += d; if (tinted) sum += d * tone(g, dye); }
+    if (tinted) dye = sum / (thick + 1e-4);
     float x = thick / reach * mix(14., 1.6, clarity), f = .02 + .8 * pow(1. - max(dot(n, -ray), 0.), 5.);
-    vec3 body = colour.rgb * (ambient + .5 * power * (.4 + .6 * open)), through = scene * exp(-(1.05 - colour.rgb) * x * 1.6);
+    vec3 body = dye * (ambient + .5 * power * (.4 + .6 * open)), through = scene * exp(-(1.05 - dye) * x * 1.6);
     vec3 glass = mix(through, body, 1. - exp(-x * .8));
     float shine = pow(max(dot(n, normalize(sun - ray)), 0.), 220.);
     glass = mix(glass, sky(reflect(ray, n)) * (.35 + .65 * dark), f) + 1.1 * power * open * shine;
@@ -221,16 +228,20 @@ export function decodeFrame(buffer) {
   const u = new Uint32Array(buffer, 0, 16), f = new Float32Array(buffer, 0, 16);
   if (u[0] !== 0x464C5531) throw new Error('Unexpected frame data');
   return { count: u[1], frame: u[2], time: f[4], lo: f[5], hi: f[6], spacing: f[7], origin: [...f.slice(8, 11)], extent: [...f.slice(11, 14)],
-    data: new Uint16Array(buffer, 64, u[1] * 4) };
+    data: new Uint16Array(buffer, 64, u[1] * 4), colour: u[3] & 1 ? new Uint8Array(buffer, 64 + 8 * u[1], 4 * u[1]) : null };
+}
+function decodeTint(buffer, at) {           // what follows a surface when there are several fluids
+  if (buffer.byteLength < at + 32) return null; const u = new Uint32Array(buffer, at, 8), f = new Float32Array(buffer, at, 8);
+  return { size: [...u.slice(0, 3)], lo: [...f.slice(3, 6)], cell: f[6], data: new Uint8Array(buffer, at + 32, 4 * u[0] * u[1] * u[2]) };
 }
 export function decodeMesh(buffer) {
   const u = new Uint32Array(buffer, 0, 4);
-  return { frame: u[3], vertices: new Float32Array(buffer, 16, u[1] * 7), faces: new Uint32Array(buffer, 16 + u[1] * 28, u[2] * 3) };
+  return { frame: u[3], vertices: new Float32Array(buffer, 16, u[1] * 7), faces: new Uint32Array(buffer, 16 + u[1] * 28, u[2] * 3), tint: decodeTint(buffer, 16 + u[1] * 28 + u[2] * 12) };
 }
 export function decodeField(buffer) {
   const u = new Uint32Array(buffer, 0, 16), f = new Float32Array(buffer, 0, 16);
   if (u[0] !== 0x464C5531) throw new Error('Unexpected surface data');
-  return { size: [u[1], u[2], u[3]], frame: u[4], lo: [...f.slice(5, 8)], cell: f[8], data: new Uint16Array(buffer, 64, u[1] * u[2] * u[3]) };
+  return { size: [u[1], u[2], u[3]], frame: u[4], lo: [...f.slice(5, 8)], cell: f[8], data: new Uint16Array(buffer, 64, u[1] * u[2] * u[3]), tint: decodeTint(buffer, 64 + Math.ceil(u[1] * u[2] * u[3] / 2) * 4) };
 }
 
 export class View {
@@ -267,7 +278,7 @@ export class View {
       gl.linkProgram(p);
       const u = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS) || 0;
       for (let i = 0; i < n; i++) { const name = gl.getActiveUniform(p, i).name.replace('[0]', ''); u[name] = gl.getUniformLocation(p, name); }
-      gl.useProgram(p); for (const [name, unit] of [['ramp', 0], ['shadowMap', 1], ['field', 2]]) if (u[name]) gl.uniform1i(u[name], unit);
+      gl.useProgram(p); for (const [name, unit] of [['ramp', 0], ['shadowMap', 1], ['field', 2], ['tint', 3]]) if (u[name]) gl.uniform1i(u[name], unit);
       return { p, u };
     };
     this.points = program(POINT_VS, POINT_FS); this.meshes = program(MESH_VS, MESH_FS); this.lines = program(LINE_VS, LINE_FS);
@@ -279,6 +290,7 @@ export class View {
       gl.bindVertexArray(null); return { v, b, e };
     };
     this.cloud = vao([[0, 4, gl.UNSIGNED_SHORT, true, 8, 0]]);
+    this.paint = gl.createBuffer(); gl.bindVertexArray(this.cloud.v); gl.bindBuffer(gl.ARRAY_BUFFER, this.paint); gl.vertexAttribPointer(1, 3, gl.UNSIGNED_BYTE, true, 4, 0); gl.bindVertexArray(null);
     this.skin = vao([[0, 3, gl.FLOAT, false, 28, 0], [1, 3, gl.FLOAT, false, 28, 12], [2, 1, gl.FLOAT, false, 28, 24]], true);
     this.solids = vao([[0, 3, gl.FLOAT, false, 24, 0], [1, 3, gl.FLOAT, false, 24, 12]]);
     this.wires = vao([[0, 3, gl.FLOAT, false, 12, 0]]);
@@ -290,6 +302,9 @@ export class View {
     for (const [k, q] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, k, q);
     this.shadowBuffer = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowBuffer); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTexture, 0);
     gl.drawBuffers([gl.NONE]); gl.readBuffer(gl.NONE); gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    this.tintTexture = gl.createTexture(); gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, this.tintTexture);
+    for (const [k, q] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, q);
+    gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, 1, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); this.tint = null;
     this.fieldTexture = gl.createTexture(); this.fieldSize = ''; gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_3D, this.fieldTexture);
     for (const [k, q] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_R, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_3D, k, q);
     this.upload([1, 1, 1], new Uint16Array(1)); gl.activeTexture(gl.TEXTURE0); this.shadowKey = null;
@@ -301,8 +316,12 @@ export class View {
     else gl.texImage3D(gl.TEXTURE_3D, 0, gl.R16F, w, h, d, 0, gl.RED, gl.HALF_FLOAT, data);
     this.fieldSize = key; gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4); gl.activeTexture(gl.TEXTURE0);
   }
+  setTint(tint) {
+    this.tint = tint ?? null; if (!tint) return; const { gl } = this;
+    gl.activeTexture(gl.TEXTURE3); gl.bindTexture(gl.TEXTURE_3D, this.tintTexture); gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, ...tint.size, 0, gl.RGBA, gl.UNSIGNED_BYTE, tint.data); gl.activeTexture(gl.TEXTURE0);
+  }
   setField(field) {
-    if (field) { this.ray ??= this.program(RAY_VS, RAY_FS); this.upload(field.size, field.data); this.mesh = null; }     // compiled on first use
+    if (field) { this.ray ??= this.program(RAY_VS, RAY_FS); this.upload(field.size, field.data); this.setTint(field.tint); this.mesh = null; }     // compiled on first use
     this.field = field; this.dirty();
   }
   restore() { const f = this.current, m = this.mesh, d = this.field; if (f) this.setFrame(f); if (m) this.setMesh(m); if (d) this.setField(d); this.setScene(this.scene); this.dirty(); }
@@ -310,12 +329,18 @@ export class View {
   setTheme(dark) { this.dark = dark; this.back = rgb(dark ? '#0f1317' : '#e9edf1'); this.rampKey = ''; this.scene && this.setScene(this.scene); this.dirty(); }
   setFrame(frame) {
     const { gl } = this; this.current = frame; this.shadowKey = null;
-    if (frame) { gl.bindBuffer(gl.ARRAY_BUFFER, this.cloud.b); gl.bufferData(gl.ARRAY_BUFFER, frame.data, gl.DYNAMIC_DRAW); }
+    if (frame) { gl.bindBuffer(gl.ARRAY_BUFFER, this.cloud.b); gl.bufferData(gl.ARRAY_BUFFER, frame.data, gl.DYNAMIC_DRAW); this.setColours(frame.colour); }
     this.dirty();
+  }
+  setColours(colour) {                      // one for each particle, used instead of the colour map
+    const { gl } = this; gl.bindVertexArray(this.cloud.v);
+    if (colour) { gl.bindBuffer(gl.ARRAY_BUFFER, this.paint); gl.bufferData(gl.ARRAY_BUFFER, colour, gl.DYNAMIC_DRAW); gl.enableVertexAttribArray(1); } else gl.disableVertexAttribArray(1);
+    gl.bindVertexArray(null);
   }
   setMesh(mesh) {
     const { gl } = this; this.mesh = mesh; this.field = null; this.shadowKey = null;
     if (mesh) {
+      this.setTint(mesh.tint);
       gl.bindVertexArray(this.skin.v); gl.bindBuffer(gl.ARRAY_BUFFER, this.skin.b); gl.bufferData(gl.ARRAY_BUFFER, mesh.vertices, gl.DYNAMIC_DRAW);
       gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, mesh.faces, gl.DYNAMIC_DRAW); gl.bindVertexArray(null);
     }
@@ -424,6 +449,7 @@ export class View {
         gl.uniform1f(u.power, L.power); gl.uniform1f(u.ambient, L.ambient); gl.uniform1f(u.bias, spacing); gl.uniform1i(u.material, material); gl.uniform1i(u.shadows, L.shadows ? 1 : 0); gl.uniformMatrix4fv(u.lightMat, false, matrix);
       }
       if (u.field) { const d = this.field || { lo: [0, 0, 0], cell: 1, size: [1, 1, 1] }; gl.uniform3f(u.lo, ...d.lo); gl.uniform3f(u.top, ...d.lo.map((q, i) => q + (d.size[i] - 1) * d.cell)); gl.uniform1f(u.cell, d.cell); }
+      if (u.tinted) { const d = this.tint; gl.uniform1i(u.tinted, d ? 1 : 0); gl.uniform3f(u.tintLo, ...(d?.lo ?? [0, 0, 0])); gl.uniform1f(u.tintCell, d?.cell ?? 1); }
       return u;
     };
     if (marched) {
@@ -441,7 +467,7 @@ export class View {
     } else if (this.current?.count) {
       const c = this.current, u = use(this.points), dots = o.mode === 'Dots';
       gl.uniform3f(u.origin, ...c.origin); gl.uniform3f(u.extent, ...c.extent); gl.uniform2f(u.source, c.lo, c.hi - c.lo); gl.uniform2f(u.range, ...o.range);
-      gl.uniform1f(u.radius, c.spacing * (dots ? .22 : .62) * o.size); gl.uniform1f(u.scale, f * h); gl.uniform1i(u.ball, dots ? 0 : 1);
+      gl.uniform1f(u.radius, c.spacing * (dots ? .22 : .62) * o.size); gl.uniform1f(u.scale, f * h); gl.uniform1i(u.ball, dots ? 0 : 1); gl.uniform1i(u.painted, c.colour && o.palette ? 1 : 0);
       gl.uniform3f(u.back, ...this.back); gl.uniform2f(u.fog, this.camera.distance, this.camera.distance * 1.4); this.ramp();
       gl.bindVertexArray(this.cloud.v); gl.drawArrays(gl.POINTS, 0, c.count);
     }
