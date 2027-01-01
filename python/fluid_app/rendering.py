@@ -6,6 +6,7 @@
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import zipfile
 
@@ -60,7 +61,8 @@ class _Video:
             [exe, "-hide_banner", "-loglevel", "error", "-y", "-f", "image2pipe", "-framerate", f"{fps:g}", "-c:v", "png", "-i", "-",
              "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p", "-c:v", "libx264", "-preset", "medium", "-crf", "16",
              "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-movflags", "+faststart", "-f", "mp4", str(path)],
-            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.errors)
+            stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=self.errors,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0)
 
     def _fail(self):
         self.abort()

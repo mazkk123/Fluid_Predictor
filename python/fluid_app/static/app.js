@@ -646,7 +646,7 @@ const renderFrames = list => attempt(async () => {
 function dialog(...c) { const d = $('dialog'); d.replaceChildren(...c, h('div', { class: 'actions', style: 'margin-top:20px' }, h('button', { class: 'plain', onclick: () => d.close() }, 'Close'))); d.showModal(); }
 function phoneDialog() {
   dialog(h('h2', {}, 'Use on iPhone'), ...(meta.links.length ? [h('p', {}, 'On the same Wi-Fi, open this link in Safari:'), ...meta.links.map(l => h('p', {}, h('code', {}, l))), h('p', { class: 'note' }, 'Then choose Share and Add to Home Screen for a full-screen app. Both devices see the same simulation.')]
-    : [h('p', {}, 'This server only accepts this computer. Stop it and start it again with:'), h('p', {}, h('code', {}, 'python -m fluid_app --lan')), h('p', { class: 'note' }, 'It prints a private link to open in Safari on the same Wi-Fi.')]));
+    : [h('p', {}, 'This server only accepts this computer. Stop it and start it again with:'), h('p', {}, h('code', {}, !meta.standalone ? 'python -m fluid_app --lan' : navigator.platform.startsWith('Win') ? '"Fluid Predictor.exe" --lan' : 'open -a "Fluid Predictor" --args --lan')), h('p', { class: 'note' }, meta.standalone ? 'This window then shows a private link to open in Safari on the same Wi-Fi.' : 'It prints a private link to open in Safari on the same Wi-Fi.')]));
 }
 function help() {
   dialog(h('h2', {}, `Fluid Predictor ${meta.version}`), h('p', { class: 'note' }, 'Build a scene, run it, then inspect or export the particles. The computer running the server does the simulation.'),

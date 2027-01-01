@@ -128,7 +128,7 @@ def _own_computer(request):
     return False
 
 
-def make_app(key=None, scripts=False):
+def make_app(key=None, scripts=False, standalone=False):
     app = web.Application(middlewares=[guard], client_max_size=MAX_UPLOAD)
     app["key"] = key
 
@@ -153,7 +153,7 @@ def make_app(key=None, scripts=False):
     @routes.get("/api/meta")
     async def meta(request):
         return web.json_response(dict(metadata(), version=__version__, formats=FORMATS, shaped=SHAPED, methods=METHODS, models=MODELS,
-                                      predict=ATTRIBUTES, scripts=may_script(request), examples=scripting.EXAMPLES,
+                                      predict=ATTRIBUTES, scripts=may_script(request), app="fluid_predictor", standalone=standalone, examples=scripting.EXAMPLES,
                                       renders=rendering.FORMATS, video=bool(rendering.ffmpeg()), max_side=rendering.MAX_SIDE, links=[
                                           f"http://{a}:{request.url.port}/?key={key}" for a in lan_addresses()] if key else []))
 

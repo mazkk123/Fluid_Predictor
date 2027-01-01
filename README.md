@@ -17,6 +17,16 @@ python -m fluid_app
 The first run takes some extra seconds while the solvers are compiled. The
 computer running this command does the simulating, the browser only shows it.
 
+**Standalone:** each push builds the app for Windows and Mac with Python and
+ffmpeg inside, see *Actions > Standalone app* on GitHub. Download the one for
+your computer, at the bottom of the newest run (this needs a GitHub login).
+On Windows, extract the zip and open `Fluid Predictor.exe`. On a Mac, open the
+disk image and drag the app to Applications. The builds are not signed, so the
+first time Windows asks for *More info > Run anyway*, and macOS for *System
+Settings > Privacy & Security > Open Anyway*. Closing the window quits the app.
+To build it yourself: `pip install pyinstaller pillow`, then
+`pyinstaller standalone/fluid.spec` in the `python` folder.
+
 **On an iPhone:** start with `python -m fluid_app --lan` and open the printed
 link in Safari on the same Wi-Fi. Share > Add to Home Screen gives it an icon.
 The link holds a key that keeps others out, but the connection is not
