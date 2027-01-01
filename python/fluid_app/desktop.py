@@ -4,6 +4,7 @@
     or address bar. Without either it is a tab of the usual browser.
 
     Options: --lan and --scripts as for python -m fluid_app, --port, --no-window.
+    FLUID_BROWSER_OPTIONS holds extra options for the browser, which the tests use.
 """
 import argparse
 import asyncio
@@ -58,7 +59,8 @@ def open_window(url, folder):
             env["LD_LIBRARY_PATH"] = env.pop("LD_LIBRARY_PATH_ORIG")       # the browser must not load the libraries packed with the app
         try:
             return subprocess.Popen([str(browser), f"--app={url}", f"--user-data-dir={folder / 'window'}", "--window-size=1280,860",
-                                     "--no-first-run", "--no-default-browser-check", "--disable-sync"],
+                                     "--no-first-run", "--no-default-browser-check", "--disable-sync",
+                                     *os.environ.get("FLUID_BROWSER_OPTIONS", "").split()],
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
         except OSError:
             traceback.print_exc()

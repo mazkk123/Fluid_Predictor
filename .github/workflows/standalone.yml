@@ -35,14 +35,13 @@ jobs:
       - run: pyinstaller --noconfirm standalone/fluid.spec
       - name: Try the packaged app
         run: |
+          # the Intel machines have no graphics processor: first show what the page makes of that, then draw in software
+          if [ "$RUNNER_ARCH" = X64 ] && [ "$RUNNER_OS" = macOS ]; then
+            python standalone/check.py "dist/Fluid Predictor.app/Contents/MacOS/Fluid Predictor" || true
+            export FLUID_BROWSER_OPTIONS=--enable-unsafe-swiftshader
+          fi
           if [ "$RUNNER_OS" = Windows ]; then python standalone/check.py "dist/Fluid Predictor/Fluid Predictor.exe"
           else python standalone/check.py "dist/Fluid Predictor.app/Contents/MacOS/Fluid Predictor"; fi
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: Screen (${{ matrix.name }})
-          path: python/screen.png
-          if-no-files-found: ignore
       - name: Make a disk image
         if: runner.os == 'macOS'
         run: |

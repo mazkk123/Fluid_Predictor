@@ -4,6 +4,7 @@
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -13,7 +14,7 @@ import zlib
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from fluid_app.desktop import data_folder
+from fluid_app.desktop import data_folder, find_browser
 
 PORT = 47999
 LOG = data_folder() / "log.txt"
@@ -100,10 +101,11 @@ def main(program):
     try:
         began = time.monotonic()
         try:
-            until(lambda: "window connected" in LOG.read_text(), "window", 200)
+            until(lambda: "window connected" in LOG.read_text(), "window", 60)
         except SystemExit:
-            if sys.platform == "darwin":
-                subprocess.run(["screencapture", "-x", "screen.png"])
+            page = subprocess.run([str(find_browser()), "--headless", "--dump-dom", "--virtual-time-budget=8000", f"--user-data-dir={data_folder() / 'look'}",
+                                   *os.environ.get("FLUID_BROWSER_OPTIONS", "").split(), f"http://localhost:{PORT}/"], capture_output=True, text=True, timeout=90).stdout
+            print("the page says:", re.findall(r'id="notice"[^>]*>([^<]*)', page), len(page), flush=True)
             raise
         print(f"window opened after {time.monotonic() - began:.1f} s")
         time.sleep(4)
