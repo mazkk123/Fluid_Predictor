@@ -144,7 +144,7 @@ def run(options, folder):
 
     app.on_startup.append(started)
     try:
-        web.run_app(app, sock=sock, print=None)
+        web.run_app(app, sock=sock, print=None, shutdown_timeout=2)
     finally:
         if window and window.poll() is None:
             window.terminate()                      # Chrome on a Mac stays open without windows

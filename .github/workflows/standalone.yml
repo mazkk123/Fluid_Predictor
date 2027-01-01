@@ -35,11 +35,8 @@ jobs:
       - run: pyinstaller --noconfirm standalone/fluid.spec
       - name: Try the packaged app
         run: |
-          # the Intel machines have no graphics processor: first show what the page makes of that, then draw in software
-          if [ "$RUNNER_ARCH" = X64 ] && [ "$RUNNER_OS" = macOS ]; then
-            python standalone/check.py "dist/Fluid Predictor.app/Contents/MacOS/Fluid Predictor" || true
-            export FLUID_BROWSER_OPTIONS=--enable-unsafe-swiftshader
-          fi
+          # GitHub's Intel Macs offer the browser no WebGL 2, so draw in software there
+          if [ "$RUNNER_ARCH" = X64 ] && [ "$RUNNER_OS" = macOS ]; then export FLUID_BROWSER_OPTIONS=--enable-unsafe-swiftshader; fi
           if [ "$RUNNER_OS" = Windows ]; then python standalone/check.py "dist/Fluid Predictor/Fluid Predictor.exe"
           else python standalone/check.py "dist/Fluid Predictor.app/Contents/MacOS/Fluid Predictor"; fi
       - name: Make a disk image

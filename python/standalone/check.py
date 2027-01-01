@@ -101,7 +101,7 @@ def main(program):
     try:
         began = time.monotonic()
         try:
-            until(lambda: "window connected" in LOG.read_text(), "window", 60)
+            until(lambda: "window connected" in LOG.read_text(), "window", 120)
         except SystemExit:
             page = subprocess.run([str(find_browser()), "--headless", "--dump-dom", "--virtual-time-budget=8000", f"--user-data-dir={data_folder() / 'look'}",
                                    *os.environ.get("FLUID_BROWSER_OPTIONS", "").split(), f"http://localhost:{PORT}/"], capture_output=True, text=True, timeout=90).stdout
@@ -113,7 +113,14 @@ def main(program):
             subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL)
         else:
             subprocess.run(["pkill", "-f", f"user-data-dir={data_folder() / 'window'}"])
-        assert app.wait(90) == 0, "did not quit cleanly"
+            time.sleep(5)
+            subprocess.run(["pkill", "-9", "-f", f"user-data-dir={data_folder() / 'window'}"])
+        try:
+            code = app.wait(60)
+        except subprocess.TimeoutExpired:
+            code = "nothing, it is still running"
+        if code != 0:
+            raise SystemExit(f"closing the window should end the app with 0, got {code}\n{LOG.read_text()}")
         print("closing the window quits the app")
     finally:
         if app.poll() is None:
