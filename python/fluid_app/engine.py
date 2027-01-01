@@ -112,12 +112,28 @@ class Simulation:
 
     def __init__(self, scene):
         check_runnable(scene)
+        self.script = None              # see scripting.py
         with COMPUTE_LOCK:
             self._setup(scene)
 
+    def attach(self, script):
+        """ let a script steer the rest of the run """
+        self.script = script
+        if script:
+            with COMPUTE_LOCK:
+                script.bind(self)
+                self._find()
+                if not self.steps:
+                    self.stats = self._statistics(0.0, 0)
+
+    def contain(self):
+        """ put particles that a script moved back inside the walls """
+        self.cols = bd.pack_colliders(self.scene["colliders"], self.time)
+        self._contain()
+
     def _setup(self, scene):
         self.scene = scene
-        self.p = scene["params"]
+        self.p = dict(scene["params"])
         self.solver = scene["solver"]
         self.explicit = self.solver in EXPLICIT
         self.x, owner, self.spacing = seed_particles(scene)
@@ -511,6 +527,8 @@ class Simulation:
                 if self.steps % 25 == 24:
                     self._sort()
                 dt = self._step_size(remaining)
+                if self.script:
+                    self.script.run("step", dt)
                 step(dt)
             self.steps += 1
             steps += 1
@@ -519,6 +537,8 @@ class Simulation:
         with COMPUTE_LOCK:
             if not (np.isfinite(self.x).all() and np.isfinite(self.v).all()):
                 raise SimulationError("The simulation became unstable. Try a smaller time step or an implicit solver")
+            if self.script:
+                self.script.run("frame")
             self.stats = self._statistics(time.perf_counter() - began, steps)
         return True
 

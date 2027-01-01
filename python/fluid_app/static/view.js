@@ -234,8 +234,9 @@ export function decodeField(buffer) {
 }
 
 export class View {
-  constructor(canvas) {
-    this.canvas = canvas;
+  // fixed = { width, height, alpha, shadow } draws at that many pixels whatever the page does, for pictures
+  constructor(canvas, fixed = null) {
+    this.canvas = canvas; this.fixed = fixed;
     this.camera = { yaw: 0.6, pitch: 0.35, distance: 4, target: [0, 0.5, 0] };
     this.options = { mode: 'Spheres', size: 1, ramp: 'Blue', solid: null, range: [0, 1], palette: null, light: { turn: -40, height: 50, power: .65, ambient: .5, shadows: true, ao: .8, material: 'Water', clarity: .6 } };
     this.shift = 0;                  // pixels covered by the phone sheet
@@ -245,12 +246,16 @@ export class View {
     this.start();
     canvas.addEventListener('webglcontextlost', e => e.preventDefault());
     canvas.addEventListener('webglcontextrestored', () => { this.start(); this.restore(); });
+    if (fixed) return;
     new ResizeObserver(() => this.refit()).observe(canvas);
     this.bindPointer();
   }
+  get width() { return this.fixed?.width ?? (this.canvas.clientWidth || 1); }
+  get height() { return this.fixed?.height ?? (this.canvas.clientHeight || 1); }
+  close() { this.closed = true; this.gl.getExtension('WEBGL_lose_context')?.loseContext(); }
 
   start() {
-    const gl = this.gl = this.canvas.getContext('webgl2', { antialias: true, alpha: false, powerPreference: 'high-performance', preserveDrawingBuffer: false });
+    const gl = this.gl = this.canvas.getContext('webgl2', { antialias: true, alpha: !!this.fixed?.alpha, powerPreference: 'high-performance', preserveDrawingBuffer: !!this.fixed });
     if (!gl) throw new Error('This browser does not support WebGL 2. On iPhone, iOS 15 or later is needed.');
     const program = (vs, fs) => {
       const p = gl.createProgram();
@@ -280,7 +285,7 @@ export class View {
     this.floor = vao([[0, 3, gl.FLOAT, false, 12, 0]]); this.empty = gl.createVertexArray(); gl.vertexAttrib1f(2, 1);
     this.texture = gl.createTexture(); this.rampKey = '';
     // the sun's depth buffer, compared in hardware for soft edges
-    const S = this.shadowSize = matchMedia('(pointer: coarse)').matches ? 1024 : 2048; this.shadowTexture = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.shadowTexture);
+    const S = this.shadowSize = this.fixed ? Math.min(this.fixed.shadow, gl.getParameter(gl.MAX_TEXTURE_SIZE)) : matchMedia('(pointer: coarse)').matches ? 1024 : 2048; this.shadowTexture = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, this.shadowTexture);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, S, S);
     for (const [k, q] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE], [gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE], [gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL]]) gl.texParameteri(gl.TEXTURE_2D, k, q);
     this.shadowBuffer = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, this.shadowBuffer); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, this.shadowTexture, 0);
@@ -349,7 +354,7 @@ export class View {
   // the closest distance at which every corner of the tank is inside the uncovered part of the view
   fit(tank, angle) {
     this.fitted = tank; if (angle) [this.camera.yaw, this.camera.pitch] = angle;
-    const s = effective(tank.type, tank.size), { right, up, back } = this.basis(), w = this.canvas.clientWidth || 1, h = this.canvas.clientHeight || 1, f = 1 / Math.tan(this.fov / 2);
+    const s = effective(tank.type, tank.size), { right, up, back } = this.basis(), w = this.width, h = this.height, f = 1 / Math.tan(this.fov / 2);
     const across = 0.88 * w / h / f, along = 0.86 * (1 - this.shift / h) / f; let far = 0.05;
     for (let i = 0; i < 8; i++) {
       const p = s.map((v, a) => (i >> a & 1 ? v : -v) / 2), z = dot(back, p);
@@ -365,7 +370,7 @@ export class View {
   }
   matrices() {
     const { back, right, up } = this.basis(), { distance, target } = this.camera, eye = target.map((v, i) => v + back[i] * distance);
-    const w = this.canvas.clientWidth || 1, h = this.canvas.clientHeight || 1, f = 1 / Math.tan(this.fov / 2), near = Math.max(distance * 0.02, 0.005), far = distance * 4 + 50;
+    const w = this.width, h = this.height, f = 1 / Math.tan(this.fov / 2), near = Math.max(distance * 0.02, 0.005), far = distance * 4 + 50;
     const view = new Float32Array([right[0], up[0], back[0], 0, right[1], up[1], back[1], 0, right[2], up[2], back[2], 0, -dot(right, eye), -dot(up, eye), -dot(back, eye), 1]);
     const lift = this.shift / h;     // keep the subject centred above the sheet
     const proj = new Float32Array([f * h / w, 0, 0, 0, 0, f, 0, 0, 0, -lift, (far + near) / (near - far), -1, 0, 0, 2 * far * near / (near - far), 0]);
@@ -385,7 +390,7 @@ export class View {
     for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
   }
 
-  dirty() { if (!this.pending) { this.pending = true; requestAnimationFrame(() => { this.pending = false; this.draw(); }); } }
+  dirty() { if (!this.pending && !this.fixed) { this.pending = true; requestAnimationFrame(() => { this.pending = false; this.draw(); }); } }
   sunlight() {                       // direction to the sun and the matrix of its shadow map
     const l = this.options.light, a = l.turn * Math.PI / 180, e = Math.max(l.height, 5) * Math.PI / 180, z = [Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)];
     const x = [Math.cos(a), 0, -Math.sin(a)], y = cross(z, x), { centre: c, radius: R } = this.span;
@@ -403,13 +408,13 @@ export class View {
   }
   hurry() { this.quickUntil = performance.now() + 200; clearTimeout(this.settle); this.settle = setTimeout(() => this.dirty(), 220); }     // coarser ray marching while things move
   draw() {
-    const { gl, canvas } = this; if (gl.isContextLost()) return;
+    const { gl, canvas, fixed } = this; if (gl.isContextLost()) return;
     const o = this.options, L = o.light, marched = o.mode === 'Surface' && !!this.field, surface = o.mode === 'Surface' && !!this.mesh && !marched, quick = marched && performance.now() < (this.quickUntil || 0);
-    const ratio = Math.min(devicePixelRatio || 1, quick ? 1 : marched ? 1.5 : 2), w = Math.round(canvas.clientWidth * ratio), h = Math.round(canvas.clientHeight * ratio);
+    const ratio = fixed ? 1 : Math.min(devicePixelRatio || 1, quick ? 1 : marched ? 1.5 : 2), w = Math.round(fixed ? fixed.width : canvas.clientWidth * ratio), h = Math.round(fixed ? fixed.height : canvas.clientHeight * ratio);
     if (!w || !h) return; if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
     gl.disable(gl.BLEND); gl.depthMask(true); this.span ??= { y: 0, step: .25, r: 1, centre: [0, 0, 0], radius: 1 };
     const { sun, matrix } = this.sunlight(); if (L.shadows && !marched) this.castShadows(matrix, surface);
-    gl.viewport(0, 0, w, h); gl.clearColor(...this.back, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.viewport(0, 0, w, h); gl.clearColor(...(fixed?.alpha ? [0, 0, 0, 0] : [...this.back, 1])); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     const { view, proj, f } = this.matrices(), { right, up, back } = this.basis(), eye = this.camera.target.map((q, i) => q + back[i] * this.camera.distance);
     const spacing = this.current?.spacing || this.span.radius / 40, fluid = rgb(o.solid || o.palette?.[0] || '#257de0'), material = Math.max(['Water', 'Glossy', 'Matte', 'Metal'].indexOf(L.material), 0);
     const use = P => {
@@ -423,11 +428,13 @@ export class View {
     };
     if (marched) {
       const u = use(this.ray), B = this.blocks.slice(0, 8), radius = this.span.radius;
-      gl.uniform3f(u.right, ...right); gl.uniform3f(u.up, ...up); gl.uniform3f(u.back, ...back); gl.uniform4f(u.lens, w / h / f, 1 / f, this.shift / canvas.clientHeight, 0); gl.uniform2f(u.zed, proj[10], proj[14]);
+      gl.uniform3f(u.right, ...right); gl.uniform3f(u.up, ...up); gl.uniform3f(u.back, ...back); gl.uniform4f(u.lens, w / h / f, 1 / f, this.shift / this.height, 0); gl.uniform2f(u.zed, proj[10], proj[14]);
       gl.uniform3f(u.paper, ...this.back); gl.uniform3f(u.ink, ...(this.dark ? [1, 1, 1] : [0, 0, 0])); gl.uniform4f(u.colour, ...fluid, 1); gl.uniform1f(u.ao, L.ao); gl.uniform1f(u.clarity, L.clarity);
       gl.uniform1i(u.night, this.dark ? 1 : 0); gl.uniform4f(u.disc, this.span.centre[0], this.span.y, this.span.centre[2], this.span.r); gl.uniform1f(u.floorY, this.span.y); gl.uniform1f(u.grid, this.span.step); gl.uniform1f(u.reach, radius); gl.uniform1i(u.solids, this.scene?.hideColliders ? 0 : B.length);
       if (B.length) { gl.uniform4fv(u.solidAt, B.flatMap(b => [...b.at, b.kind])); gl.uniform3fv(u.solidSize, B.flatMap(b => b.size)); gl.uniformMatrix3fv(u.solidTurn, false, B.flatMap(b => [0, 1, 2].flatMap(c => b.R.map(row => row[c])))); }
-      gl.bindVertexArray(this.empty); gl.drawArrays(gl.TRIANGLES, 0, 3);
+      gl.bindVertexArray(this.empty); const T = fixed ? 512 : 1e6; if (fixed) gl.enable(gl.SCISSOR_TEST);       // large pictures in tiles, so that no single draw takes too long
+      for (let y = 0; y < h; y += T) for (let x = 0; x < w; x += T) { if (fixed) { gl.scissor(x, y, T, T); gl.flush(); } gl.drawArrays(gl.TRIANGLES, 0, 3); }
+      gl.disable(gl.SCISSOR_TEST);
     } else if (surface) {
       const u = use(this.meshes); gl.uniform4f(u.colour, ...fluid, 1); gl.uniform1i(u.fluid, 1); gl.uniform1f(u.ao, L.ao);
       gl.bindVertexArray(this.skin.v); gl.drawElements(gl.TRIANGLES, this.mesh.faces.length, gl.UNSIGNED_INT, 0);
@@ -438,9 +445,9 @@ export class View {
       gl.uniform3f(u.back, ...this.back); gl.uniform2f(u.fog, this.camera.distance, this.camera.distance * 1.4); this.ramp();
       gl.bindVertexArray(this.cloud.v); gl.drawArrays(gl.POINTS, 0, c.count);
     }
-    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+    gl.enable(gl.BLEND); gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
     if (this.scene) {
-      if (L.shadows) { const u = use(this.ground); gl.uniform1i(u.night, this.dark ? 1 : 0); gl.uniform1i(u.marched, marched ? 1 : 0); gl.uniform4f(u.disc, this.span.centre[0], this.span.y, this.span.centre[2], this.span.r); gl.bindVertexArray(this.floor.v); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+      if (L.shadows) { const u = use(this.ground); gl.uniform1i(u.night, this.dark && !fixed?.alpha ? 1 : 0); gl.uniform1i(u.marched, marched ? 1 : 0); gl.uniform4f(u.disc, this.span.centre[0], this.span.y, this.span.centre[2], this.span.r); gl.bindVertexArray(this.floor.v); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
       let u = use(this.lines); gl.bindVertexArray(this.wires.v);
       for (const [a, n, c] of this.lineSets) { gl.uniform4f(u.colour, ...c); gl.drawArrays(gl.LINES, a, n); }
       u = use(this.meshes); gl.uniform1i(u.fluid, 0); gl.bindVertexArray(this.solids.v);

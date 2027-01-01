@@ -34,6 +34,7 @@ MAX_PARTICLES = 1_000_000
 MAX_FRAMES = 2000
 MAX_BRUTE_FORCE = 20_000
 MAX_BODIES = 8
+MAX_SCRIPT = 40_000
 MAX_PHASES = 6
 
 
@@ -125,7 +126,7 @@ def default_scene():
         phases=[phase()],
         bodies=[body(position=(-0.6, 0.5, 0), size=(0.8, 1.0, 0.8))],
         tank=dict(type="Cuboid", position=[0, 0.75, 0], size=[2, 1.5, 0.8]),
-        colliders=[],
+        colliders=[], script="", script_on=False,
     )
 
 
@@ -296,7 +297,19 @@ def clean_scene(raw):
             rotation=_vec(c.get("rotation"), -180, 180, (0, 0, 0), "Rotation"),
             sway=_vec(c.get("sway"), -2, 2, (0, 0, 0), "Sway"),
             frequency=_num(c.get("frequency"), 0, 3, 0.5, "Frequency")))
+    code = raw.get("script")
+    if code is not None and not isinstance(code, str):
+        raise SceneError("The script must be text")
+    if code and len(code) > MAX_SCRIPT:
+        raise SceneError(f"A script holds at most {MAX_SCRIPT:,} characters")
+    s["script"] = (code or "").replace("\r\n", "\n")
+    s["script_on"] = raw.get("script_on") is True and bool(s["script"].strip())
     return s
+
+
+def disarmed(scene):
+    """ a scene that came from a file: its script is kept but switched off """
+    return dict(scene, script_on=False)
 
 
 def check_runnable(s):
@@ -311,7 +324,7 @@ def metadata():
     return dict(solvers=SOLVERS, explicit=EXPLICIT, searches=SEARCHES, integrators=INTEGRATORS, kernels=KERNELS,
                 distributions=DISTRIBUTIONS, shapes=BODY_SHAPES, tanks=TANK_TYPES, params=PARAM_SPECS,
                 phase_colours=PHASE_COLOURS, max_particles=MAX_PARTICLES, max_frames=MAX_FRAMES,
-                max_brute=MAX_BRUTE_FORCE, max_bodies=MAX_BODIES, max_phases=MAX_PHASES,
+                max_brute=MAX_BRUTE_FORCE, max_bodies=MAX_BODIES, max_script=MAX_SCRIPT, max_phases=MAX_PHASES,
                 default=default_scene(), presets=presets())
 
 

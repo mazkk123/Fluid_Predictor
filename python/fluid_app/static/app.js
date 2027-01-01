@@ -1,4 +1,5 @@
 import { readProject } from './aim.js';
+import { Studio, SIZES, BACKDROPS, pixels } from './render.js';
 import { View, decodeFrame, decodeMesh, decodeField, effective, stopsOf } from './view.js';
 import { h, icon, compact, bytes, slider, select, toggle, vector, segmented, numberInput, lineChart } from './ui.js';
 
@@ -32,7 +33,7 @@ const LABELS = { speed: ['Speed', 'm/s'], density: ['Mass density', 'kg/m³'], p
 
 async function api(path, body, raw) {
   let r;
-  try { r = await fetch('/api/' + path, body === undefined ? {} : { method: 'POST', body: body instanceof FormData ? body : JSON.stringify(body) }); }
+  try { r = await fetch('/api/' + path, body === undefined ? {} : { method: 'POST', body: body instanceof FormData || body instanceof Blob ? body : JSON.stringify(body) }); }
   catch { throw new Error('The simulation server cannot be reached. Check that it is still running'); }
   if (!r.ok) { let m; try { m = (await r.json()).error; } catch { m = `Server error ${r.status}`; } throw Object.assign(new Error(m), { status: r.status }); }
   return raw ? r : r.json();
@@ -68,12 +69,14 @@ function receive(m) {
     if (following && mode === 'results') { frame = run.frames - 1; showFrame(); }
     if (warming) { warming = false; notice(''); }
     updateTransport(); updateRun(); updateLegend(); chartsSoon();
+  } else if (m.type === 'print') {
+    if (run?.id === m.run) { run.log.push(m.text); printed(); }
   } else if (m.type === 'job') {
     job = { kind: m.kind, progress: m.progress, message: m.message }; if (m.point) (m.kind === 'forecast' ? casting : training).curve.push(m.point); updateJob();
   } else if (m.type === 'job_done') {
     job = null;
     if (m.project) { if (opening) { applyProject(m.project); savedCamera = m.project.look?.camera; } opening = false; toast(m.message); }
-    else if (m.download) { download = { id: m.download, name: m.name, size: m.size }; toast(`${m.name} is ready`); if (exporting.asked && tab !== 'data') openTab('data'); exporting.asked = false; }
+    else if (m.download) { download = { id: m.download, name: m.name, size: m.size, rendered: !!m.render }; toast(`${m.name} is ready`); if (exporting.asked && tab !== 'data') openTab('data'); exporting.asked = false; }
     else if (m.report) { report = m.report; toast('Training finished'); }
     else if (m.forecast) { if (run?.id === m.run) { run.forecast = m.forecast; toast('Forecast ready'); if (casting.asked) watchForecast(); } casting.asked = false; }
     else if (m.message) toast(m.message, !m.ok && !m.cancelled);
@@ -315,10 +318,58 @@ function item(kind, index, o, title, colour, fields) {
     kind !== 'tank' && small('bin', `Delete ${title}`, () => { change(s => { s[list].splice(index, 1); selected = null; }, false, true); drawGizmo(); })), on && h('div', { class: 'content' }, fields()));
 }
 
+function renderBlock(n, card) {
+  const o = picturing, last = Math.min(o.last ?? n - 1, n - 1), list = []; for (let i = o.first; i <= last; i += o.every) list.push(i);
+  const put = (k, again) => v => { o[k] = v; if (again) render(); }, still = o.format === 'image', [w, hh] = pixels(o, view), seconds = list.length * o.every / (run?.fps || 50);
+  return block('Render', h('p', { class: 'note' }, 'Draws the current view at full quality, frame by frame. Camera, colours and lighting are those you see.'),
+    select({ label: 'Output', value: o.format, options: [['image', 'Image of this frame'], ...Object.entries(meta.renders)], set: put('format', true) }),
+    select({ label: 'Size', value: o.size, options: Object.entries(SIZES), set: put('size', true) }),
+    o.size === 'custom' && h('div', { class: 'row' }, h('span', {}, 'Pixels'), h('div', { class: 'num' }, numberInput({ value: o.width, min: 16, max: meta.max_side, step: 2, label: 'Width', set: put('width', true) }), h('span', {}, '×'), numberInput({ value: o.height, min: 16, max: meta.max_side, step: 2, label: 'Height', set: put('height', true) }))),
+    select({ label: 'Background', value: o.backdrop, options: Object.entries(BACKDROPS).filter(([k]) => k !== 'clear' || o.format !== 'mp4'), set: put('backdrop', true) }),
+    o.backdrop === 'clear' && look.style === 'Surface' && look.method === 'sdf' && h('p', { class: 'note' }, 'Clear water still shows the floor through it. Use marching cubes for a clean cut-out.'),
+    toggle({ label: 'Smooth edges', value: o.smooth, set: put('smooth') }),
+    !still && [h('div', { class: 'row' }, h('span', {}, 'Frames'), h('div', { class: 'num' }, numberInput({ value: o.first, min: 0, max: Math.max(n - 1, 0), step: 1, label: 'First frame to render', set: v => put('first', true)(Math.round(v)) }), h('span', {}, 'to'), numberInput({ value: Math.max(last, 0), min: 0, max: Math.max(n - 1, 0), step: 1, label: 'Last frame to render', set: v => put('last', true)(Math.round(v)) }))),
+      h('div', { class: 'row' }, h('span', {}, 'Every n-th frame'), h('div', { class: 'num' }, numberInput({ value: o.every, min: 1, max: 100, step: 1, label: 'Render every n-th frame', set: v => put('every', true)(Math.round(v)) }))),
+      slider({ label: 'Turn camera', value: o.turn, min: -720, max: 720, step: 5, unit: '°', help: 'How far the camera travels around the tank from the first to the last frame.', set: put('turn') })],
+    o.format === 'mp4' && !meta.video && h('p', { class: 'note' }, 'Video needs ffmpeg on the computer that runs the app: pip install imageio-ffmpeg'),
+    h('div', { class: 'actions' }, h('button', { class: 'primary', id: 'renderButton', disabled: !n || shooting || (!still && (!list.length || !!job || busy() || (o.format === 'mp4' && !meta.video))), onclick: () => still ? renderImage() : renderFrames(list) }, shooting ? 'Rendering' : still ? `Render ${w} × ${hh}` : `Render ${list.length} frame${list.length === 1 ? '' : 's'}`)),
+    !still && !!n && h('p', { class: 'note', style: 'margin-top:8px' }, `${w} × ${hh}, ${+seconds.toFixed(1)} s at normal speed. Keep this page open until it is done.`),
+    jobBox('render'), download?.rendered && card);
+}
+let scriptProblem = null, checkTimer, checkToken = 0;
+function checkScript() { clearTimeout(checkTimer); checkTimer = setTimeout(async () => { const t = ++checkToken; try { const r = await api('script', { script: scene.script }); if (t === checkToken) { scriptProblem = r.problem; showProblem(); } } catch { /* shown when it runs */ } }, 400); }
+function showProblem() { const e = $('scriptProblem'); if (e) { e.hidden = !scriptProblem; e.textContent = scriptProblem || ''; } }
+function printed() { const e = $('printed'); if (!e) { if (tab === 'script') render(); return; } e.textContent = run.log.join('\n'); e.scrollTop = e.scrollHeight; }
+function editor() {
+  const e = h('textarea', { id: 'script', class: 'code', spellcheck: false, autocapitalize: 'off', autocomplete: 'off', wrap: 'off', maxLength: meta.max_script, 'aria-label': 'Python script', placeholder: 'def step(sim, dt):\n    sim.v[:, 0] += 2 * dt' }); e.value = scene.script;
+  e.setAttribute('autocorrect', 'off');
+  e.addEventListener('input', () => { const first = !scene.script.trim(); change(s => { s.script = e.value; if (first && e.value.trim()) s.script_on = true; }, true); const t = $('pages').querySelector('.switch'); if (t) t.checked = scene.script_on; checkScript(); });
+  e.addEventListener('change', commit);
+  e.addEventListener('keydown', q => {
+    if (q.key === 'Escape') { e.blur(); return; } if (q.ctrlKey || q.metaKey || q.altKey) return;
+    const at = e.selectionStart, line = e.value.slice(0, at).split('\n').at(-1);
+    if (q.key === 'Tab' && !q.shiftKey) { q.preventDefault(); e.setRangeText('    ', at, e.selectionEnd, 'end'); } else if (q.key === 'Enter') { q.preventDefault(); e.setRangeText('\n' + line.match(/^ */)[0] + (/:\s*(#.*)?$/.test(line) ? '    ' : ''), at, e.selectionEnd, 'end'); } else return;
+    e.dispatchEvent(new Event('input'));
+  }); return e;
+}
 const pages = {
+  script() {
+    checkScript();
+    return [
+      block('Script', h('p', { class: 'note' }, 'Steer the simulation with Python. The script runs on the computer that runs the app, when you press Run.'),
+        !meta.scripts && h('p', { class: 'note' }, 'This device may edit scripts but not run them. Allow it by starting the app with --lan --scripts.'),
+        select({ label: 'Start from', value: '', options: [['', 'Choose an example'], ...meta.examples.map(e => [e.name, e.name])], set: v => { const e = meta.examples.find(q => q.name === v); if (e) change(s => { s.script = e.code; s.script_on = true; }, false, true); } }),
+        toggle({ label: 'Use script', value: scene.script_on, set: v => change(s => { s.script_on = v && !!s.script.trim(); }, false, true) }), editor(),
+        h('p', { class: 'problem', id: 'scriptProblem', role: 'status', hidden: !scriptProblem }, scriptProblem || ''),
+        h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: () => choose('.py,.txt', false, ([f]) => attempt(async () => { const code = await f.text(); if (code.length > meta.max_script) throw new Error('That script is too long'); change(s => { s.script = code; s.script_on = false; }, false, true); toast('Script loaded and switched off. Read it, then switch it on'); })) }, 'Open script'),
+          h('button', { class: 'plain', disabled: !scene.script.trim(), onclick: () => saveBlob(new Blob([scene.script], { type: 'text/x-python' }), (scene.name.replace(/[^\w -]+/g, '').trim() || 'scene') + '.py') }, 'Save script'))),
+      !!run?.log?.length && block('Printed', h('pre', { class: 'code', id: 'printed', tabindex: '0' }, run.log.join('\n'))),
+      block('What a script can use', h('dl', { class: 'terms' }, [['start(sim)', 'Called once before the first frame'], ['step(sim, dt)', 'Called before every solver step of dt seconds'], ['frame(sim)', 'Called after every frame'], ['sim.x, sim.v', 'Positions and velocities, one row per particle'], ['sim.T', 'Temperatures. Needs heat switched on to spread'], ['sim.ids', 'Particle numbers. Rows change order, these do not'], ['sim.density, sim.pressure, sim.fluid', 'Read only'], ['sim.params', 'Solver settings, such as sim.params["gravity"]'], ['sim.time, sim.frame, sim.count, sim.spacing, sim.tank', 'Read only'], ['sim.data', 'A dict to remember things between calls'], ['np, math, print', 'Ready to use. Other modules can be imported']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)]))),
+    ];
+  },
   scene() {
     return [
-      block('Presets', h('div', { class: 'presets' }, meta.presets.map(p => h('button', { class: 'preset', type: 'button', onclick: () => { replaceScene(clone(p.scene)); toast(`${p.name} loaded. Undo brings your scene back`); } }, h('b', {}, p.name), h('span', {}, p.blurb))))),
+      block('Presets', h('div', { class: 'presets' }, meta.presets.map(p => h('button', { class: 'preset', type: 'button', onclick: () => { replaceScene({ ...clone(p.scene), script: scene.script, script_on: scene.script_on }); toast(`${p.name} loaded. Undo brings your scene back`); } }, h('b', {}, p.name), h('span', {}, p.blurb))))),
       block('Resolution',
         slider({ label: 'Particles', value: scene.particles, min: 100, max: meta.max_particles, step: 100, log: true, help: 'The fluid keeps its size. More particles are smaller, so detail and run time both grow.', set: (v, live) => { set('particles')(v, live); updateSize(); } }),
         slider({ label: 'Frames', value: scene.frames, min: 1, max: meta.max_frames, step: 1, log: true, set: (v, live) => { set('frames')(v, live); updateSize(); } }),
@@ -410,7 +461,7 @@ const pages = {
   },
   data() {
     const ai = exporting.source === 'ai' && run?.forecast, n = (ai || run)?.frames || 0, last = Math.min(exporting.last ?? n - 1, n - 1), f = meta.formats[exporting.format], count = Math.max(0, Math.floor((last - exporting.first) / exporting.every) + 1);
-    const card = download && h('a', { class: 'download', href: `/api/download/${download.id}`, download: download.name }, h('span', {}, h('b', {}, download.name), h('br'), `${bytes(download.size)} · Download`), icon('save')), saved = download?.name.endsWith('.aim');
+    const card = download && h('a', { class: 'download', href: `/api/download/${download.id}`, download: download.name }, h('span', {}, h('b', {}, download.name), h('br'), `${bytes(download.size)} · Download`), icon('save')), saved = download?.name.endsWith('.aim'), rendered = download?.rendered;
     return [
       block('Project', h('p', { class: 'note' }, 'An .aim file keeps everything together: settings, all frames and the AI forecast. Open it later to carry on.'),
         h('div', { class: 'actions' }, h('button', { class: 'plain', disabled: !!job, onclick: openProject }, 'Open project'), h('button', { class: 'plain', disabled: !!job || busy(), onclick: saveProject }, 'Save project')),
@@ -423,11 +474,11 @@ const pages = {
         h('div', { class: 'row' }, h('label', { htmlFor: 'prefix' }, 'File name'), h('input', { id: 'prefix', value: exporting.prefix, maxLength: 40, onchange: e => { exporting.prefix = e.target.value; } })),
         h('div', { class: 'actions' }, h('button', { class: 'primary', disabled: !count || !n || !!job, onclick: () => attempt(async () => { download = null; exporting.asked = true; await api('export', { run: run.id, ...exporting, last, method: look.method === 'nets' ? 'nets' : 'cubes', smooth: look.smooth }); }) }, n && count ? `Export ${count} frame${count === 1 ? '' : 's'} as ${f.label}` : 'Export')),
         !n && h('p', { class: 'note', style: 'margin-top:8px' }, 'Run a scene or import particles first.'), jobBox('export'),
-        !saved && card),
-      block('Picture and video', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: snapshot }, 'Save image'), h('button', { class: 'plain', onclick: record, disabled: !n, id: 'recordButton' }, recorder ? 'Stop recording' : 'Record video'))),
+        !saved && !rendered && card),
+      renderBlock(mode === 'ai' ? length() : run?.frames || 0, card),
       block('Import particles', h('p', { class: 'note' }, 'Choose .geo, .ply, .json, .csv, .txt or .npz frames, or a zip of them. This replaces the current results.'), h('button', { class: 'plain wide', disabled: !!job || busy(), onclick: () => choose('.aim,.geo,.ply,.json,.csv,.txt,.npz,.zip', true, importFrames) }, 'Choose files'), jobBox('import')),
       block('Scene file', h('div', { class: 'actions' }, h('button', { class: 'plain', onclick: openScene }, 'Open scene'), h('button', { class: 'plain', onclick: saveScene }, 'Save scene'))),
-      run?.can_continue && !busy() && block('Continue', h('p', { class: 'note' }, 'Carry on from the last frame with the same settings.'), h('button', { class: 'plain wide', onclick: () => attempt(() => api('continue', { frames: 100 })) }, 'Simulate 100 more frames')),
+      run?.can_continue && !busy() && block('Continue', h('p', { class: 'note' }, 'Carry on from the last frame with the same settings.'), h('button', { class: 'plain wide', onclick: () => attempt(() => api('continue', { frames: 100, script: scene.script_on ? scene.script : '' })) }, 'Simulate 100 more frames')),
     ];
   },
 };
@@ -474,11 +525,12 @@ function tableView() {
     tableOpen && h('div', { class: 'scroll', style: 'margin-top:8px', tabIndex: 0 }, h('table', {}, h('thead', {}, h('tr', {}, cols.map(c => h('th', { scope: 'col' }, c[1])))), h('tbody', {}, r.map(s => h('tr', {}, cols.map(c => h('td', {}, c[0] === 'frame' ? s.frame : compact(s[c[0]] ?? 0))))))))];
 }
 
-const TABS = [['scene', 'Scene', 'scene'], ['physics', 'Physics', 'physics'], ['look', 'View', 'look'], ['analyse', 'Analyse', 'analyse'], ['predict', 'Predict', 'predict'], ['data', 'Export', 'data']];
+const TABS = [['scene', 'Scene', 'scene'], ['physics', 'Physics', 'physics'], ['look', 'View', 'look'], ['analyse', 'Analyse', 'analyse'], ['predict', 'Predict', 'predict'], ['script', 'Script', 'script'], ['data', 'Export', 'data']];
 let renderedTab;
 function render() {
-  const p = $('pages'), top = renderedTab === tab ? p.scrollTop : 0, focus = document.activeElement?.closest?.('#pages') ? [...p.querySelectorAll('button,input,select')].indexOf(document.activeElement) : -1;
-  p.replaceChildren(...pages[tab]().flat(Infinity).filter(Boolean)); p.scrollTop = top; if (focus >= 0 && renderedTab === tab) p.querySelectorAll('button,input,select')[focus]?.focus({ preventScroll: true }); renderedTab = tab;
+  const p = $('pages'), top = renderedTab === tab ? p.scrollTop : 0, focus = document.activeElement?.closest?.('#pages') ? [...p.querySelectorAll('button,input,select,textarea')].indexOf(document.activeElement) : -1, box = $('script'), caret = box && [box.selectionStart, box.selectionEnd, box.scrollTop, box.scrollLeft, box.value];
+  p.replaceChildren(...pages[tab]().flat(Infinity).filter(Boolean)); p.scrollTop = top; if (focus >= 0 && renderedTab === tab) p.querySelectorAll('button,input,select,textarea')[focus]?.focus({ preventScroll: true }); renderedTab = tab;
+  const now = $('script'); if (caret && now?.value === caret[4]) { now.setSelectionRange(caret[0], caret[1]); now.scrollTop = caret[2]; now.scrollLeft = caret[3]; }
   $('tabs').replaceChildren(...TABS.map(([k, t, i]) => h('button', { type: 'button', role: 'tab', id: 'tab-' + k, 'aria-selected': String(tab === k && (!phone.matches || sheetOpen)), 'aria-controls': 'pages', onclick: () => { if (phone.matches && sheetOpen && tab === k) closeSheet(); else openTab(k); } }, icon(i), t)));
   modeSwitch(); updateRun(); updateTransport(); updateSize(); updateLegend(); buildTools(); drawGizmo();
 }
@@ -532,7 +584,7 @@ const saveProject = () => attempt(async () => { commit(); if (busy()) throw new 
 // everything besides the scene and the frames: view, lighting, camera, AI and export options
 const settings = () => {
   const { yaw, pitch, distance, target } = view.camera, only = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k]]));
-  return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']) };
+  return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']), render: only(picturing, ['size', 'width', 'height', 'smooth', 'backdrop', 'format', 'every', 'turn']) };
 };
 const saveSettings = () => attempt(async () => { commit(); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: `${scene.name.slice(0, 50)} settings`, frames: false }); });
 const readSettings = async file => { const raw = await readProject(file); return { scene: await api('check', raw.scene), look: raw.look }; };
@@ -542,6 +594,7 @@ function applyOptions(p) {
   put(casting, p?.forecast, { model: one(meta.models), epochs: whole(1, 300), beyond: flag, frames: whole(1, 500), guard: flag });
   put(training, p?.test, { attribute: one(meta.predict), model: one(meta.models), epochs: whole(1, 300) });
   put(exporting, p?.export, { format: v => Object.hasOwn(meta.formats, v), every: whole(1, 1000), prefix: v => typeof v === 'string' && v.length <= 40, detail: one(LOOK_CHOICES.detail) });
+  put(picturing, p?.render, { size: v => Object.hasOwn(SIZES, v), width: whole(16, 8192), height: whole(16, 8192), smooth: flag, backdrop: v => Object.hasOwn(BACKDROPS, v), format: v => v === 'image' || Object.hasOwn(meta.renders, v), every: whole(1, 100), turn: whole(-720, 720) });
 }
 let savedCamera = null;
 function applyCamera(c, tank) {
@@ -549,31 +602,56 @@ function applyCamera(c, tank) {
   view.fit(tank, [c.yaw, c.pitch]);
   if (c.moved === true && num(c.distance, 0.05, 200) && Array.isArray(c.target) && c.target.length === 3 && c.target.every(v => num(v, -100, 100))) { view.camera.distance = c.distance; view.camera.target = [...c.target]; view.fitted = null; }
 }
-function applyProject(p) { Object.assign(look, cleanLook(p.look)); store.set('look', look); applyOptions(p.look); replaceScene(p.scene); applyCamera(p.look?.camera, scene.tank); theme(); $('loop').setAttribute('aria-pressed', String(look.loop)); $('rate').value = String(look.rate); }
+function applyProject(p) { Object.assign(look, cleanLook(p.look)); store.set('look', look); applyOptions(p.look); replaceScene(disarm(p.scene)); applyCamera(p.look?.camera, scene.tank); theme(); $('loop').setAttribute('aria-pressed', String(look.loop)); $('rate').value = String(look.rate); }
+// a script from a file waits until the user has read it
+function disarm(s) { if (s.script?.trim()) setTimeout(() => toast('This file holds a script, which is switched off. Read it in the Script panel before using it'), 50); return { ...s, script_on: false }; }
 const openScene = () => choose('.json', false, list => loadScene(list));
-const loadScene = ([f]) => attempt(async () => { let raw; try { raw = JSON.parse(await f.text()); } catch { throw new Error('That file is not a scene'); } if (!raw || !raw.bodies) throw new Error(raw?.position ? 'That file holds particles. Use Import particles instead' : 'That file is not a scene'); replaceScene(await api('check', raw)); toast(`${scene.name} opened`); });
+const loadScene = ([f]) => attempt(async () => { let raw; try { raw = JSON.parse(await f.text()); } catch { throw new Error('That file is not a scene'); } if (!raw || !raw.bodies) throw new Error(raw?.position ? 'That file holds particles. Use Import particles instead' : 'That file is not a scene'); replaceScene(disarm(await api('check', raw))); toast(`${scene.name} opened`); });
 function saveScene() { saveBlob(new Blob([JSON.stringify(scene, null, 2)], { type: 'application/json' }), (scene.name.replace(/[^\w -]+/g, '').trim() || 'scene') + '.json'); }
 const importFrames = list => attempt(async () => { if (list.some(f => f.name.toLowerCase().endsWith('.aim'))) opening = true; const d = new FormData(); for (const f of list) d.append('files', f, f.name); toast('Uploading'); await api('import', d); });
 function saveBlob(blob, name) { const a = h('a', { href: URL.createObjectURL(blob), download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 60000); }
 async function snapshot() { saveBlob(await view.image(), `${scene.name || 'fluid'}-${String(frame).padStart(4, '0')}.png`); }
-let recorder = null;
-function record() {
-  if (recorder) { recorder.stop(); return; }
-  const type = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => window.MediaRecorder?.isTypeSupported(t)); if (!type || !view.canvas.captureStream) return toast('This browser cannot record video', true);
-  const chunks = []; recorder = new MediaRecorder(view.canvas.captureStream(run.fps > 60 ? 60 : run.fps), { mimeType: type, videoBitsPerSecond: 12e6 });
-  recorder.ondataavailable = e => e.data.size && chunks.push(e.data); recorder.onstop = () => { recorder = null; saveBlob(new Blob(chunks, { type }), `${scene.name || 'fluid'}.${type.includes('mp4') ? 'mp4' : 'webm'}`); render(); };
-  frame = 0; play(1); recorder.start(500); render(); toast('Recording. Stop when you have enough, or let it play through once');
-  const id = setInterval(() => { if (!recorder) return clearInterval(id); if (!playing || frame >= length() - 2) { clearInterval(id); setTimeout(() => recorder?.stop(), 150); } }, 40);
+const picturing = { size: '1920x1080', width: 1920, height: 1080, smooth: true, backdrop: 'view', format: 'mp4', first: 0, last: null, every: 1, turn: 0 };
+let shooting = false;
+const surfaceURL = (i, L, ai) => `mesh/${run.id}/${i}?detail=${L.detail}&method=${L.method}&smooth=${L.smooth}${ai}`;
+function studio() { const [width, height] = pixels(picturing, view); applyLook(); return new Studio(view, { ...picturing, width, height }); }
+// what the window shows, kept as it is now while the user carries on
+function subject() {
+  const L = { ...look }, id = run?.id, by = colourBy() === 'solid' ? attributes()[0] : colourBy(), predicted = showPredicted() ? '&predicted=1' : '', ai = mode === 'ai' ? '&source=ai' : '', times = stats.map(s => s?.time), fps = run?.fps || 50, s = clone(viewed());
+  return {
+    async load(i) {
+      if (run?.id !== id) throw new Error('The results were replaced while rendering');
+      const b = await (await api(L.style === 'Surface' ? surfaceURL(i, L, ai) : `frame/${id}/${i}?by=${by}&max=1000000000${predicted}${ai}`, undefined, true)).arrayBuffer();
+      return L.style !== 'Surface' ? { cloud: decodeFrame(b) } : L.method === 'sdf' ? { field: decodeField(b) } : { mesh: decodeMesh(b) };
+    },
+    scene: i => ({ tank: s.tank, colliders: s.colliders, time: times[i] ?? i / fps, hideTank: !L.tank, hideColliders: !L.colliders, hideGrid: !L.grid || picturing.backdrop === 'clear' }),
+  };
 }
+const renderImage = () => attempt(async () => {
+  if (shooting) return; if (mode === 'setup') throw new Error('Run the scene first, then render a frame of it'); shooting = true; render(); let s;
+  try { s = studio(); const q = subject(), i = frame; saveBlob(await s.shoot(await q.load(i), q.scene(i)), `${scene.name || 'fluid'}-${String(i).padStart(4, '0')}.png`); } finally { s?.close(); shooting = false; render(); }
+});
+const renderFrames = list => attempt(async () => {
+  if (shooting) return; if (mode === 'setup') setMode('results'); stop(); shooting = true; let s, id;
+  try {
+    s = studio(); const q = subject(), { turn, format } = picturing; download = null; exporting.asked = true;
+    id = (await api('render', { format, count: list.length, fps: Math.min(Math.max(run.fps / picturing.every, 0.1), 240), width: s.width, height: s.height, name: scene.name })).id;
+    let next = q.load(list[0]);
+    for (let k = 0; k < list.length; k++) {
+      const v = await next; if (k + 1 < list.length) { next = q.load(list[k + 1]); next.catch(() => {}); }
+      await api(`render/${id}/${k}`, await s.shoot(v, q.scene(list[k]), turn * k / Math.max(list.length, 1)));
+    }
+  } catch (e) { if (id && e.status === 404) return; if (id) await api('cancel', {}).catch(() => {}); throw e; } finally { s?.close(); shooting = false; render(); }
+});
 function dialog(...c) { const d = $('dialog'); d.replaceChildren(...c, h('div', { class: 'actions', style: 'margin-top:20px' }, h('button', { class: 'plain', onclick: () => d.close() }, 'Close'))); d.showModal(); }
 function phoneDialog() {
   dialog(h('h2', {}, 'Use on iPhone'), ...(meta.links.length ? [h('p', {}, 'On the same Wi-Fi, open this link in Safari:'), ...meta.links.map(l => h('p', {}, h('code', {}, l))), h('p', { class: 'note' }, 'Then choose Share and Add to Home Screen for a full-screen app. Both devices see the same simulation.')]
-    : [h('p', {}, 'This server only accepts this computer. Stop it and start it again with:'), h('p', {}, h('code', {}, 'python -m fluid_app --lan')), h('p', { class: 'note' }, 'It prints a private link to open in Safari on the same Wi-Fi.')]));
+    : [h('p', {}, 'This server only accepts this computer. Stop it and start it again with:'), h('p', {}, h('code', {}, !meta.standalone ? 'python -m fluid_app --lan' : navigator.platform.startsWith('Win') ? '"Fluid Predictor.exe" --lan' : 'open -a "Fluid Predictor" --args --lan')), h('p', { class: 'note' }, meta.standalone ? 'This window then shows a private link to open in Safari on the same Wi-Fi.' : 'It prints a private link to open in Safari on the same Wi-Fi.')]));
 }
 function help() {
   dialog(h('h2', {}, `Fluid Predictor ${meta.version}`), h('p', { class: 'note' }, 'Build a scene, run it, then inspect or export the particles. The computer running the server does the simulation.'),
     h('h3', {}, 'View'), h('dl', {}, ...[['Orbit', 'Drag'], ['Zoom', 'Scroll or pinch'], ['Pan', 'Right drag, Shift drag or two fingers']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
-    h('h3', {}, 'Keyboard'), h('dl', {}, ...[['Space', 'Play or pause'], ['← →', 'Previous or next frame'], ['Ctrl Enter', 'Run or stop'], ['Ctrl Z', 'Undo'], ['Ctrl S', 'Save project'], ['F', 'Fit tank in view'], ['1 – 6', 'Switch panel'], ['Delete', 'Remove the selected object']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
+    h('h3', {}, 'Keyboard'), h('dl', {}, ...[['Space', 'Play or pause'], ['← →', 'Previous or next frame'], ['Ctrl Enter', 'Run or stop'], ['Ctrl Z', 'Undo'], ['Ctrl S', 'Save project'], ['F', 'Fit tank in view'], ['1 – 7', 'Switch panel'], ['Delete', 'Remove the selected object']].flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])),
     h('h3', {}, 'Solvers'), h('dl', {}, ...Object.entries(meta.solvers).flatMap(([a, b]) => [h('dt', {}, a), h('dd', {}, b)])));
 }
 const toggleRun = () => attempt(async () => { if (busy()) await api('stop', {}); else { commit(); if (phone.matches && sheetLayout.matches) { sheetOpen = false; layoutSheet(); } await api('run', scene); } });
@@ -595,10 +673,10 @@ async function start() {
   bindSheet(); theme(); setMode('setup'); render(); layoutSheet(); view.fit(scene.tank); commit(); connect();
 }
 function keys(e) {
-  const typing = e.target.matches?.('input:not([type=range],[type=checkbox],[type=radio]), select') || $('dialog').open, mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), hit = fn => { e.preventDefault(); fn(); };
+  const typing = e.target.matches?.('input:not([type=range],[type=checkbox],[type=radio]), select, textarea') || $('dialog').open, mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase(), hit = fn => { e.preventDefault(); fn(); };
   if (mod && k === 'enter') return hit(toggleRun); if (mod && k === 's') return hit(saveProject); if (mod && k === 'o') return hit(openAny); if (mod && k === 'e') return hit(() => openTab('data'));
   if (typing) return; if (mod && k === 'z') return hit(() => e.shiftKey ? travel(future, past) : travel(past, future)); if (mod && k === 'y') return hit(() => travel(future, past)); if (mod && k === 'd') return hit(duplicate); if (mod) return;
   if (k === ' ' && !e.target.matches?.('button, [type=checkbox], [type=radio]')) return hit(() => playing ? stop() : play(1)); if ((k === 'arrowleft' || k === 'arrowright') && !e.target.matches?.('input')) return hit(() => seek(frame + (k === 'arrowright' ? 1 : -1)));
-  if (k === 'f') return hit(() => view.fit(viewed().tank)); if (k === 'delete' || k === 'backspace') return hit(remove); if (k >= '1' && k <= '6') return hit(() => openTab(TABS[k - 1][0]));
+  if (k === 'f') return hit(() => view.fit(viewed().tank)); if (k === 'delete' || k === 'backspace') return hit(remove); if (k >= '1' && k <= '7') return hit(() => openTab(TABS[k - 1][0]));
 }
 start().catch(e => { notice(e.message, true); console.error(e); });

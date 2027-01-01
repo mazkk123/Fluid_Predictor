@@ -17,6 +17,16 @@ python -m fluid_app
 The first run takes some extra seconds while the solvers are compiled. The
 computer running this command does the simulating, the browser only shows it.
 
+**Standalone:** each push builds the app for Windows and Mac with Python and
+ffmpeg inside, see *Actions > Standalone app* on GitHub. Download the one for
+your computer, at the bottom of the newest run (this needs a GitHub login).
+On Windows, extract the zip and open `Fluid Predictor.exe`. On a Mac, open the
+disk image and drag the app to Applications. The builds are not signed, so the
+first time Windows asks for *More info > Run anyway*, and macOS for *System
+Settings > Privacy & Security > Open Anyway*. Closing the window quits the app.
+To build it yourself: `pip install pyinstaller pillow`, then
+`pyinstaller standalone/fluid.spec` in the `python` folder.
+
 **On an iPhone:** start with `python -m fluid_app --lan` and open the printed
 link in Safari on the same Wi-Fi. Share > Add to Home Screen gives it an icon.
 The link holds a key that keeps others out, but the connection is not
@@ -74,10 +84,43 @@ correction after every AI step. Without it the forecast is the model alone.
 A model knows only the run it learned from, and its error grows with every
 frame. For small scenes it is not always faster than the solver.
 
+### Rendering
+Export > Render draws finished pictures of the fluid from the current view:
+one image, a PNG sequence or an MP4 video. It works frame by frame at the
+chosen size (up to 8192 pixels a side), so a large scene takes longer but never
+skips a frame. Background, frame range, smooth edges and a turning camera are
+options, and a transparent background suits compositing. The browser does the
+drawing, so keep its page open. MP4 uses ffmpeg, which
+`requirements.txt` installs.
+
+### Scripts
+The Script panel steers a simulation with Python:
+
+```python
+def start(sim):          # once, before the first frame
+    sim.params["gravity"] = -3.7
+
+def step(sim, dt):       # before every solver step
+    sim.v[:, 0] += 2 * dt * np.sin(5 * sim.time)
+
+def frame(sim):          # after every frame
+    print(sim.frame, sim.x[:, 1].max())
+```
+
+`sim.x`, `sim.v` and `sim.T` can be changed, `sim.ids` tells which particle a
+row holds, and `sim.data` is a dict that lasts for the run. The panel has
+examples and the full list. An error names the line and stops the run.
+
+A script can do anything you can do on your computer, so only run those you
+have read. Scripts in an opened `.aim` or scene file start switched off, and
+with `--lan` other devices cannot run any unless you add `--scripts`, which
+gives everyone with the link that power.
+
 ### Without the interface
 ```
 python -m fluid_app simulate "Dam break" --particles 100000 --frames 200 --export ply usda --out frames
 python -m fluid_app simulate scene.json --forecast 50 --export geo aim
+python -m fluid_app simulate "Dam break" --script wind.py --export ply
 ```
 
 ### Tests

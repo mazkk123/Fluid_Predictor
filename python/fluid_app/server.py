@@ -19,6 +19,7 @@ from . import __version__
 from .config import MAX_FRAMES, SceneError, clean_scene, metadata
 from .engine import SimulationError, pack_bounds
 from .exporters import FORMATS, SHAPED
+from . import rendering, scripting
 from .meshing import METHODS
 from .predictor import ATTRIBUTES, MODELS
 from .workspace import Busy, Workspace, encode
@@ -120,9 +121,25 @@ def _int(value, default, lo, hi):
         raise ValueError("Expected a whole number") from None
 
 
-def make_app(key=None):
+def _own_computer(request):
+    """ whether a request comes from the computer that runs the app, which a proxy or tunnel does not count as """
+    with contextlib.suppress(ValueError, TypeError):
+        return ipaddress.ip_address(request.remote).is_loopback and _is_loopback(request.host)
+    return False
+
+
+def make_app(key=None, scripts=False, standalone=False):
     app = web.Application(middlewares=[guard], client_max_size=MAX_UPLOAD)
     app["key"] = key
+
+    def may_script(request):
+        """ scripts can do anything that the person running the app can, so other devices need --scripts """
+        return scripts or _own_computer(request)
+
+    def check_scripts(request):
+        if not may_script(request):
+            raise ValueError("Scripts only run from the computer that runs the app. To allow them from this device, "
+                             "restart with --lan --scripts, or switch the script off")
     sockets = app["sockets"] = {}
     routes = web.RouteTableDef()
 
@@ -136,7 +153,8 @@ def make_app(key=None):
     @routes.get("/api/meta")
     async def meta(request):
         return web.json_response(dict(metadata(), version=__version__, formats=FORMATS, shaped=SHAPED, methods=METHODS, models=MODELS,
-                                      predict=ATTRIBUTES, links=[
+                                      predict=ATTRIBUTES, scripts=may_script(request), app="fluid_predictor", standalone=standalone, examples=scripting.EXAMPLES,
+                                      renders=rendering.FORMATS, video=bool(rendering.ffmpeg()), max_side=rendering.MAX_SIDE, links=[
                                           f"http://{a}:{request.url.port}/?key={key}" for a in lan_addresses()] if key else []))
 
     @routes.get("/api/state")
@@ -168,12 +186,20 @@ def make_app(key=None):
 
     @routes.post("/api/run")
     async def run(request):
-        r = await blocking(app["work"].start, await _json(request))
+        scene = clean_scene(await _json(request))
+        if scene["script_on"]:
+            check_scripts(request)
+        r = await blocking(app["work"].start, scene)
         return web.json_response(dict(id=r.id))
 
     @routes.post("/api/continue")
     async def extend(request):
-        await blocking(app["work"].extend, _int((await _json(request)).get("frames"), 100, 1, 2000))
+        d = await _json(request)
+        code = clean_scene(dict(script=d.get("script"), script_on=True))
+        code = code["script"] if code["script_on"] else ""
+        if code:
+            check_scripts(request)
+        await blocking(app["work"].extend, _int(d.get("frames"), 100, 1, 2000), code)
         return web.json_response({})
 
     @routes.post("/api/stop")
@@ -210,6 +236,32 @@ def make_app(key=None):
                            {"low": 0.6, "high": 1.4}.get(d.get("detail"), 1.0), str(d.get("prefix") or "particle"),
                            str(d.get("source", "simulation")),
                            str(d.get("method")), _int(d.get("smooth"), 1, 0, 6))
+        return web.json_response({})
+
+    @routes.post("/api/script")
+    async def script(request):
+        """ look for mistakes without running the script """
+        code = (await _json(request)).get("script")
+        return web.json_response(dict(problem=scripting.check(code) if isinstance(code, str) and code.strip() else None))
+
+    @routes.post("/api/render")
+    async def render(request):
+        d = await _json(request)
+        fps = d.get("fps")
+        if isinstance(fps, bool) or not isinstance(fps, (int, float)) or not 0.1 <= fps <= 240:
+            raise ValueError("The frame rate must be between 0.1 and 240")
+        return web.json_response(dict(id=app["work"].render(str(d.get("format")), _int(d.get("count"), 1, 1, 20000), fps,
+                                                            _int(d.get("width"), 1920, 1, 10 ** 6), _int(d.get("height"), 1080, 1, 10 ** 6),
+                                                            str(d.get("name") or ""))))
+
+    @routes.post("/api/render/{id}/{index}")
+    async def picture(request):
+        data = bytearray()
+        async for chunk in request.content.iter_chunked(1 << 20):
+            data += chunk
+            if len(data) > rendering.MAX_PICTURE:
+                raise ValueError("The picture is too large")
+        await blocking(app["work"].picture, request.match_info["id"], _int(request.match_info["index"], 0, 0, 10 ** 6), bytes(data))
         return web.json_response({})
 
     @routes.post("/api/save")
@@ -319,9 +371,9 @@ def make_app(key=None):
     return app
 
 
-def serve(host="127.0.0.1", port=8000, lan=False, open_browser=True):
+def serve(host="127.0.0.1", port=8000, lan=False, open_browser=True, scripts=False):
     key = secrets.token_urlsafe(9) if lan else None
-    app = make_app(key)
+    app = make_app(key, scripts)
     if lan:
         host = "0.0.0.0"
     suffix = f"/?key={key}" if key else "/"
@@ -330,6 +382,8 @@ def serve(host="127.0.0.1", port=8000, lan=False, open_browser=True):
     if lan:
         for a in lan_addresses():
             print(f"  iPhone or iPad  http://{a}:{port}{suffix}")
+        if scripts:
+            print("\n  Scripts are on: everyone with the link can run any program on this computer.")
         print("\n  Devices must be on the same Wi-Fi. The key in the link keeps other people out.")
     else:
         print("  For your phone  restart with --lan")

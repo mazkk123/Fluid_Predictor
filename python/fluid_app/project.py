@@ -16,7 +16,7 @@ import zipfile
 import numpy as np
 
 from .cache import LAYOUT, FrameCache, Timeline
-from .config import MAX_FRAMES, MAX_PARTICLES, SceneError, clean_scene
+from .config import MAX_FRAMES, MAX_PARTICLES, SceneError, clean_scene, disarmed
 from .engine import SimulationError
 
 KIND, VERSION = "fluid-predictor-project", 1
@@ -152,7 +152,7 @@ def load(path, progress=lambda f: None, cancelled=lambda: False):
     cache = future = None
     try:
         with z:
-            out = dict(scene=clean_scene(data.get("scene")), look=data["look"] if isinstance(data.get("look"), dict) else {})
+            out = dict(scene=disarmed(clean_scene(data.get("scene"))), look=data["look"] if isinstance(data.get("look"), dict) else {})
             run, cast = data.get("run"), data.get("forecast")
             if run is None:
                 return out
@@ -168,7 +168,7 @@ def load(path, progress=lambda f: None, cancelled=lambda: False):
                     raise InterruptedError
                 done += 1
                 progress(done / total)
-            out["run_scene"] = clean_scene(run["scene"])
+            out["run_scene"] = disarmed(clean_scene(run["scene"]))
             out["source"] = "import" if run.get("source") == "import" else "simulation"
             cache = _frames(z, "frames", run, count, tick)
             box = np.array(run.get("box"), float)

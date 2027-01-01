@@ -12,10 +12,11 @@ from pathlib import Path
 
 import numpy as np
 
-from . import exporters, forecaster, importers, predictor, project
+from . import exporters, forecaster, importers, predictor, project, rendering
 from .cache import FrameCache, Timeline
 from .config import MAX_FRAMES, SceneError, check_runnable, clean_scene, default_scene
 from .engine import Simulation, SimulationError, pack_bounds, seed_particles
+from .scripting import Script
 from .meshing import BAND, METHODS, surface, volume
 
 log = logging.getLogger("fluid_app")
@@ -44,6 +45,9 @@ class Run:
         self.order = None
         self.meshes = {}
         self.forecast = None            # dict(id, line, report) of the latest AI forecast
+        self.script = None              # the running Script
+        self.code = scene["script"] if scene.get("script_on") else ""
+        self.log = []                   # what the script printed
         self.learner = None             # (settings, trained model), so that forecasting again is quick
 
     def shape(self, time):
@@ -81,7 +85,7 @@ class Run:
                     fps=self.scene["fps"], attributes=c.scalars() if c else [], can_continue=self.sim is not None,
                     ranges=dict(c.ranges) if c else {}, stats=c.stats[-1] if c and c.stats else None,
                     velocity=bool(c and "velocity" in c.attributes),
-                    predicted=sorted(c.predictions) if c else [], forecast=self.describe_forecast())
+                    predicted=sorted(c.predictions) if c else [], forecast=self.describe_forecast(), log=self.log)
 
     def describe_forecast(self):
         f = self.forecast
@@ -113,7 +117,8 @@ class Workspace:
             self._spawn(self.run)
         return self.run
 
-    def extend(self, frames):
+    def extend(self, frames, code=""):
+        """ simulate on. code is the script to use from here, which replaces the one used so far """
         with self.lock:
             run = self.run
             if not run or not run.sim or run.status in ("running", "starting"):
@@ -124,6 +129,9 @@ class Workspace:
                 raise Busy(f"A run holds at most {MAX_FRAMES} frames")
             run.target = len(run.cache) + frames
             run.stop.clear()
+            if code != run.code:
+                run.code, run.script = code, None
+                run.sim.attach(None)
             run.cache.predictions = {}
             run.drop_forecast()
             self.report = None
@@ -132,6 +140,17 @@ class Workspace:
     def stop(self):
         if self.run:
             self.run.stop.set()
+            self._nudge(self.run)
+
+    @staticmethod
+    def _nudge(run):
+        """ after a second, break out of a script that does not return """
+        def wait():
+            while run.status in ("running", "starting") and run.stop.is_set():
+                if run.script:
+                    run.script.interrupt()
+                time.sleep(0.25)
+        threading.Thread(target=wait, daemon=True, name="stop").start()
 
     def _spawn(self, run):
         run.status = "starting"
@@ -146,8 +165,7 @@ class Workspace:
             thread = self.job["thread"]
             if thread is not threading.current_thread():
                 thread.join(60)
-        if self.run:
-            self.run.stop.set()
+        self.stop()
         if self.thread and self.thread.is_alive():
             self.thread.join(120)
             if self.thread.is_alive():
@@ -163,11 +181,14 @@ class Workspace:
             if run.sim is None:
                 self._state()
                 sim = Simulation(run.scene)
+                self._script(run, sim)
                 run.spacing = sim.spacing
                 run.origin, run.extent = pack_bounds(run.scene)
                 run.cache = FrameCache(sim.n)
                 run.cache.append(sim.snapshot(), 0.0, sim.stats)
                 run.sim = sim
+            elif run.code and not run.script:
+                self._script(run, run.sim)
             run.status, run.message = "running", ""
             self._state()
             sim = run.sim
@@ -183,6 +204,16 @@ class Workspace:
             log.exception("simulation failed")
             run.status, run.message, run.sim = "error", f"Unexpected error: {e}", None
         self._state()
+
+    def _script(self, run, sim):
+        if not run.code:
+            return
+        def output(text):
+            run.log.append(text)
+            self.notify(dict(type="print", run=run.id, text=text))
+        run.log = []
+        run.script = Script(run.code, output)
+        sim.attach(run.script)
 
     @staticmethod
     def preview(raw):
@@ -306,6 +337,30 @@ class Workspace:
                 raise
             return self._offer(job, path, name)
         return self._begin("export", work)
+
+    def render(self, fmt, count, fps, width, height, name):
+        """ start collecting pictures that a browser renders. returns the id to send them to """
+        render = rendering.Render(fmt, count, fps, width, height)
+        name = "".join(ch for ch in name if ch.isalnum() or ch in "-_ ").strip()[:60] or "fluid"
+
+        def work(job):
+            path = self.folder / job["id"]
+            try:
+                if not render.write(path, name.replace(" ", "_"), lambda f: self._progress(job, f, "Rendering"), job["cancel"].is_set):
+                    raise _Cancelled
+            except BaseException:
+                path.unlink(missing_ok=True)
+                raise
+            return dict(self._offer(job, path, name + (".mp4" if fmt == "mp4" else " frames.zip")), render=job["id"])
+        job = self._begin("render", work)
+        job["render"] = render
+        return job["id"]
+
+    def picture(self, job_id, index, data):
+        job = self.job
+        if not job or job["id"] != job_id or "render" not in job:
+            raise KeyError("That render is no longer running")
+        job["render"].put(index, data)
 
     def _offer(self, job, path, name):
         """ make a finished file available for download """
