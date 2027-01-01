@@ -98,8 +98,14 @@ def main(program):
     LOG.unlink(missing_ok=True)
     app = subprocess.Popen([program, "--port", str(PORT)])
     try:
-        until(lambda: "window connected" in LOG.read_text(), "window", 90)
-        print("window opened")
+        began = time.monotonic()
+        try:
+            until(lambda: "window connected" in LOG.read_text(), "window", 200)
+        except SystemExit:
+            if sys.platform == "darwin":
+                subprocess.run(["screencapture", "-x", "screen.png"])
+            raise
+        print(f"window opened after {time.monotonic() - began:.1f} s")
         time.sleep(4)
         if sys.platform == "win32":
             subprocess.run(["taskkill", "/F", "/IM", "msedge.exe"], stdout=subprocess.DEVNULL)

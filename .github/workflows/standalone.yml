@@ -37,6 +37,12 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = Windows ]; then python standalone/check.py "dist/Fluid Predictor/Fluid Predictor.exe"
           else python standalone/check.py "dist/Fluid Predictor.app/Contents/MacOS/Fluid Predictor"; fi
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: Screen (${{ matrix.name }})
+          path: python/screen.png
+          if-no-files-found: ignore
       - name: Make a disk image
         if: runner.os == 'macOS'
         run: |
