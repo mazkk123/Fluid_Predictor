@@ -19,6 +19,7 @@ from . import __version__
 from .config import MAX_FRAMES, SceneError, clean_scene, metadata
 from .engine import SimulationError, pack_bounds
 from .exporters import FORMATS, SHAPED
+from .forecaster import MAX_HISTORY
 from . import rendering, scripting
 from .meshing import METHODS
 from .predictor import ATTRIBUTES, MODELS
@@ -287,7 +288,7 @@ def make_app(key=None, scripts=False, standalone=False):
     async def forecast(request):
         d = await _json(request)
         app["work"].forecast(str(d.get("run")), str(d.get("model")), _int(d.get("epochs"), 40, 1, 300), d.get("beyond") is True,
-                             _int(d.get("frames"), 50, 1, MAX_FRAMES), d.get("guard") is not False)
+                             _int(d.get("frames"), 50, 1, MAX_FRAMES), d.get("guard") is not False, _int(d.get("history"), 3, 1, MAX_HISTORY))
         return web.json_response({})
 
     @routes.post("/api/import")

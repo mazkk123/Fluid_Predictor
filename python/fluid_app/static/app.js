@@ -24,7 +24,7 @@ const cleanLook = raw => Object.fromEntries(Object.entries(LOOK).map(([k, d]) =>
 const look = cleanLook(store.get('look', {}));
 const exporting = { format: 'geo', every: 1, first: 0, last: null, prefix: 'particle', detail: 'normal', source: 'simulation' };
 const training = { attribute: 'position', model: 'Recmoid', epochs: 40, curve: [] };
-const casting = { model: 'Recmoid', epochs: 40, beyond: false, frames: 50, guard: true, curve: [], asked: false };
+const casting = { model: 'Recmoid', epochs: 40, history: 3, beyond: false, frames: 50, guard: true, curve: [], asked: false };
 const MODEL_HELP = { Linear: 'Linear regression on each particle\'s neighbourhood. Fast and simple.', Recmoid: 'Small neural network with rectified sigmoid units. Usually the most accurate.', Laplacian: 'Kernel regression with the Laplacian kernel.' };
 let download = null, warming = false, opening = false;
 const LABELS = { speed: ['Speed', 'm/s'], density: ['Mass density', 'kg/m³'], pressure: ['Pressure', 'Pa'], temperature: ['Temperature', '°C'], vorticity: ['Vorticity', '1/s'], phase: ['Fluid', ''], height: ['Height', 'm'], solid: ['Solid colour', ''], error: ['Prediction error', ''] };
@@ -500,8 +500,9 @@ function forecastBlocks() {
       casting.beyond && slider({ label: 'New frames', value: casting.frames, min: 1, max: 500, step: 1, set: v => { casting.frames = v; } }),
       select({ label: 'Model', value: casting.model, options: meta.models, set: v => { casting.model = v; render(); }, help: MODEL_HELP[casting.model] }),
       slider({ label: 'Epochs', value: casting.epochs, min: 1, max: 300, step: 1, help: 'How many times the model goes over its training data.', set: v => { casting.epochs = v; } }),
+      slider({ label: 'Previous frames', value: casting.history, min: 1, max: 8, step: 1, help: 'How many of the latest frames the model sees at once. 3 works well for most scenes.', set: v => { casting.history = v; } }),
       toggle({ label: 'Keep volume', value: casting.guard, set: v => { casting.guard = v; }, help: 'Adds a small physics correction after each AI step so the fluid is not squashed. Turn it off for a forecast that is AI alone.' }),
-      !job && h('button', { class: 'primary wide', style: 'margin-top:8px', disabled: !can, onclick: () => attempt(async () => { casting.curve = []; casting.asked = true; const { model, epochs, beyond, frames: count, guard } = casting; await api('forecast', { run: run.id, model, epochs, beyond, frames: count, guard }); }) }, 'Forecast'),
+      !job && h('button', { class: 'primary wide', style: 'margin-top:8px', disabled: !can, onclick: () => attempt(async () => { casting.curve = []; casting.asked = true; const { model, epochs, beyond, frames: count, guard, history } = casting; await api('forecast', { run: run.id, model, epochs, beyond, frames: count, guard, history }); }) }, 'Forecast'),
       !can && !job && h('p', { class: 'note', style: 'margin-top:8px' }, busy() ? 'Available when the simulation has finished.' : 'Run a scene of at least 10 frames first.'), jobBox('forecast'), castChart),
     r && block('Forecast result',
       h('div', { class: 'tiles' }, [
@@ -592,14 +593,14 @@ const saveProject = () => attempt(async () => { commit(); if (busy()) throw new 
 // everything besides the scene and the frames: view, lighting, camera, AI and export options
 const settings = () => {
   const { yaw, pitch, distance, target } = view.camera, only = (o, keys) => Object.fromEntries(keys.map(k => [k, o[k]]));
-  return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']), render: only(picturing, ['size', 'width', 'height', 'smooth', 'backdrop', 'format', 'every', 'turn']) };
+  return { ...look, camera: { yaw, pitch, distance, target, moved: !view.fitted }, forecast: only(casting, ['model', 'epochs', 'history', 'beyond', 'frames', 'guard']), test: only(training, ['attribute', 'model', 'epochs']), export: only(exporting, ['format', 'every', 'prefix', 'detail']), render: only(picturing, ['size', 'width', 'height', 'smooth', 'backdrop', 'format', 'every', 'turn']) };
 };
 const saveSettings = () => attempt(async () => { commit(); download = null; exporting.asked = true; await api('save', { scene, look: settings(), name: `${scene.name.slice(0, 50)} settings`, frames: false }); });
 const readSettings = async file => { const raw = await readProject(file); return { scene: await api('check', raw.scene), look: raw.look }; };
 const importSettings = () => choose('.aim', false, ([f]) => attempt(async () => { applyProject(await readSettings(f)); toast(run?.frames ? 'Settings imported. Your current results are kept' : 'Settings imported'); }));
 function applyOptions(p) {
   const put = (to, from, rules) => { for (const [k, fits] of Object.entries(rules)) if (from && fits(from[k])) to[k] = from[k]; }, whole = (a, b) => v => Number.isInteger(v) && v >= a && v <= b, one = list => v => list.includes(v), flag = v => typeof v === 'boolean';
-  put(casting, p?.forecast, { model: one(meta.models), epochs: whole(1, 300), beyond: flag, frames: whole(1, 500), guard: flag });
+  put(casting, p?.forecast, { model: one(meta.models), epochs: whole(1, 300), history: whole(1, 8), beyond: flag, frames: whole(1, 500), guard: flag });
   put(training, p?.test, { attribute: one(meta.predict), model: one(meta.models), epochs: whole(1, 300) });
   put(exporting, p?.export, { format: v => Object.hasOwn(meta.formats, v), every: whole(1, 1000), prefix: v => typeof v === 'string' && v.length <= 40, detail: one(LOOK_CHOICES.detail) });
   put(picturing, p?.render, { size: v => Object.hasOwn(SIZES, v), width: whole(16, 8192), height: whole(16, 8192), smooth: flag, backdrop: v => Object.hasOwn(BACKDROPS, v), format: v => v === 'image' || Object.hasOwn(meta.renders, v), every: whole(1, 100), turn: whole(-720, 720) });

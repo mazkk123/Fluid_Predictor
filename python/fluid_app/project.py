@@ -129,7 +129,7 @@ def _report(raw, spacing):
     rows = [r for r in rows if len(r) == len(ROW)]
     out = dict(model=str(raw.get("model"))[:20], guard=bool(raw.get("guard")), beyond=bool(raw.get("beyond")), rows=rows, spacing=spacing,
                curve=[c for c in (_numbers(q, CURVE) for q in (raw.get("curve") or [])[:1000]) if len(c) == len(CURVE)], solver_seconds=None)
-    out.update(_numbers(raw, ("epochs", "start", "count", "seconds", "solver_seconds", "error", "baseline", "final_error", "final_centre")))
+    out.update(_numbers(raw, ("epochs", "history", "start", "count", "seconds", "solver_seconds", "error", "baseline", "final_error", "final_centre")))
     if "seconds" not in out or (rows and not {"error", "baseline", "final_error"} <= set(out)):
         raise ProjectError("The project is damaged: the forecast report is incomplete")
     return out

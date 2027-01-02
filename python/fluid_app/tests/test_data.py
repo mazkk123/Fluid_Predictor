@@ -6,10 +6,13 @@ import numpy as np
 import pytest
 
 from fluid_app.cache import Timeline
+from fluid_app.config import SOLVERS
 from fluid_app.exporters import FORMATS, Source, export
 from fluid_app.forecaster import forecast
 from fluid_app.importers import import_files
 from fluid_app.predictor import MODELS, train
+
+from .conftest import scene, simulate
 
 
 def source(run):
@@ -60,6 +63,16 @@ def test_forecast_beats_free_fall(run, kind):
         future.close()
 
 
+@pytest.mark.parametrize("solver", SOLVERS)
+def test_forecast_learns_from_every_solver(solver):
+    s = scene(5, particles=500, frames=30, solver=solver, mixing=True)
+    sim, cache = simulate(s)
+    report, future, _start, _ = forecast(cache, sim.spacing, s, "Recmoid", epochs=6)
+    future.close()
+    cache.close()
+    assert report["error"] < 0.6 * report["baseline"]
+
+
 def test_forecast_never_trains_on_the_frames_it_is_scored_on(run):
     s, sim, cache = run
     seen = []
@@ -87,6 +100,25 @@ def test_forecast_beyond_the_end(run):
     assert start == len(cache) - 1 and len(future) == 5 and not report["rows"]
     future.close()
     assert forecast(cache, sim.spacing, s, "Linear", trained=model, cancelled=lambda: True) is None
+
+
+def test_forecast_looks_back_several_frames(run):
+    s, sim, cache = run
+    errors = {}
+    for history in (1, 3):
+        report, future, start, model = forecast(cache, sim.spacing, s, "Recmoid", epochs=10, history=history)
+        future.close()
+        assert report["history"] == history and len(report["curve"]) == 10
+        errors[history] = report["error"]
+    from fluid_app.forecaster import World, _past
+    w = World(s, sim.spacing)
+    x, past = _past(cache, 5, w.dt, 3)
+    for k in range(3):
+        np.testing.assert_allclose(past[k] * w.dt, cache.get(5 - k, "position") - cache.get(4 - k, "position"), atol=1e-6)
+    assert len(_past(cache, 0, w.dt, 3)[1]) == 3                # the run has no frames before the first
+    wide = w.features(x, past, 0.0)
+    assert np.array_equal(wide[:, :w.features(x, past[:1], 0.0).shape[1]], w.features(x, past[:1], 0.0))
+    assert max(errors.values()) < 0.5 * report["baseline"]
 
 
 def test_one_frame_predictor(run):
