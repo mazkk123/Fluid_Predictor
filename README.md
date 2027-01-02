@@ -92,6 +92,11 @@ output back in, without the solver. It can be tested against frames it has not
 seen, or continue past the end of the run. "Keep volume" adds a small physics
 correction after every AI step. Without it the forecast is the model alone.
 
+It works with the frames of every solver. "Previous frames" sets how many of the
+latest frames the model sees at once. During training it also forecasts short
+stretches of the run and learns from its own errors, which makes long forecasts
+more accurate.
+
 A model knows only the run it learned from, and its error grows with every
 frame. For small scenes it is not always faster than the solver.
 

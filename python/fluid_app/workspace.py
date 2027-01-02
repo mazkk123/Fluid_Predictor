@@ -426,7 +426,7 @@ class Workspace:
             return dict(report=report)
         return self._begin("training", work)
 
-    def forecast(self, run_id, model, epochs, beyond, frames, guard):
+    def forecast(self, run_id, model, epochs, beyond, frames, guard, history=3):
         """ let a trained model carry the fluid forward without the solver """
         run = self._get(run_id)
         if run.status in ("running", "starting"):
@@ -437,17 +437,17 @@ class Workspace:
             frames = min(frames, MAX_FRAMES - len(run.cache))
             if frames < 1:
                 raise ValueError(f"This run already has the most frames a timeline can hold ({MAX_FRAMES})")
-        settings = (model, epochs, beyond, len(run.cache))
+        settings = (model, epochs, beyond, len(run.cache), history, guard)
         trained = run.learner[1] if run.learner and run.learner[0] == settings else None
 
         def work(job):
-            shares = {"Forecasting": (0, 1)} if trained else {"Reading frames": (0, 0.3), "Training": (0.3, 0.4), "Forecasting": (0.7, 0.3)}
+            shares = {"Forecasting": (0, 1)} if trained else {"Reading frames": (0, 0.2), "Training": (0.2, 0.6), "Forecasting": (0.8, 0.2)}
 
             def progress(stage, fraction, point):
                 at, share = shares[stage]
                 self._progress(job, at + share * fraction, stage, **(dict(point=point) if point else {}))
             result = forecaster.forecast(run.cache, run.spacing, run.scene, model, epochs, beyond, frames, guard, trained,
-                                         progress=progress, cancelled=job["cancel"].is_set)
+                                         progress=progress, cancelled=job["cancel"].is_set, history=history)
             if result is None:
                 raise _Cancelled
             report, future, start, learner = result
